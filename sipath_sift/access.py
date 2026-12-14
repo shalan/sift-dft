@@ -45,12 +45,17 @@ def port_nets(db_: dict, codec: bool = True) -> tuple[list[str], list[str], dict
         if not cmp_:
             return [], [], {}, {}
         return list(cmp_["si"]), list(cmp_["so"]), {}, dict(cmp_["pins"])
-    ins = [pt["se"], *pt["si"]] + ([pt["tm"]] if pt.get("tm") else [])
+    # the ports of chains sift_stitch did not make (fewer chains than chains.max: a test-time target, max_chains)
+    # are in no hookup: without a port in the view, not an undriven scan-out the test view cannot read
+    unused = set((db_.get("stitch") or {}).get("unused_ports") or [])
+    si = [x for x in pt["si"] if x not in unused]
+    so = [o for i, o in zip(pt["si"], pt["so"]) if i not in unused]
+    ins = [pt["se"], *si] + ([pt["tm"]] if pt.get("tm") else [])
     ins += [pt[k] for k in ("shift_clock", "at_speed") if pt.get(k)]  # the clock controls' (at_speed.mode occ)
     hook = (db_.get("stitch") or {}).get("jtag_scan") or {}
     nets = hook.get("nets") or {}
     pins = {**(pt.get("pins") or {}), **(hook.get("pins") or {})}
-    return ins, list(pt["so"]), {p: n for p, n in nets.items() if n != p}, pins
+    return ins, so, {p: n for p, n in nets.items() if n != p}, pins
 
 
 def sinks(g, net: str) -> list[list[str]]:

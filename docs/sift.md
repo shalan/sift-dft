@@ -4,7 +4,8 @@ SiFT (*Silicon Fault Test*) adds design for test to a sipath flow: scan chains,
 stuck-at test patterns, boundary scan with a JTAG TAP, and checks that all of it
 works on the routed netlist before you tape out. This guide is the how-to; every
 key and parameter is listed in the [reference](reference.md), which is generated
-from the code.
+from the code. New to SiFT? The [tutorial](tutorial.md) walks through it step by
+step on one small design.
 
 Contents: [what you get](#what-you-get) · [install](#install) ·
 [add SiFT to a design](#add-sift-to-a-design) · [reaching the chains](#how-the-tester-reaches-the-chains) ·
@@ -854,6 +855,9 @@ nets cut into ports), so the TAP's side is checked by that replay.
   the SCAN clock muxes' outputs.
 - **JTAG-only timing:** with `access: jtag`, the chains' timing is checked
   through the access view's ports, not from TCK.
+- **Test-time target with JTAG:** `chains.test_time_ms` judges the time through
+  scan ports, also with `access: jtag`, where the patterns go through the TAP at
+  TCK (the report gives the SVF's time). Leave the target out there.
 - **Verilator replay:** it models macros by their pins and refuses macros with
   bus pins and three-state cells; Icarus then replays everything, more slowly.
 - **Tested on:** sky130 only (`sky130_fd_sc_hd`), on the designs below. Other

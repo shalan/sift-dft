@@ -853,6 +853,11 @@ endmodule
                "stitch": {"jtag_scan": {"nets": {"scan_in_0": "si0", "scan_out_0": "q2", "se": "se"}}}}
         self.assertEqual(access.port_nets(db_), (["se", "scan_in_0"], ["scan_out_0"],
                                                  {"scan_in_0": "si0", "scan_out_0": "q2"}, {}))
+        # a chain sift_stitch did not make (a test-time target chose fewer): its ports are left out of the view,
+        # or its scan-out would be an undriven output Quaigh refuses
+        db2 = {"ports": {**db_["ports"], "si": ["scan_in_0", "scan_in_1"], "so": ["scan_out_0", "scan_out_1"]},
+               "stitch": {**db_["stitch"], "unused_ports": ["scan_in_1"]}}
+        self.assertEqual(access.port_nets(db2)[:2], (["se", "scan_in_0"], ["scan_out_0"]))
         # recorded pins: what the hookup's buffers drove, wherever repair moved them
         g = Graph(parse_verilog(self.HOOKED, "top", assign_constants=True), lib())
         self.assertEqual(access.sinks(g, "sel"), [["f1", "SCE"], ["f2", "SCE"], ["lock", "D"]])  # through hse
