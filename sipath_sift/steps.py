@@ -446,6 +446,15 @@ def test_time(patterns: int, length: int, period_ns: float) -> float:
     return (patterns * (length + 1) + length) * period_ns * 1e-6
 
 
+def tap_time(patterns: int, cells: int, flops: int, tck_ns: float, shifts=None):
+    """With ``access: jtag``: the milliseconds to apply ``patterns`` through the TAP for a longest chain (the
+    function ``fewest_chains`` takes). The SCAN data register is the boundary register's ``cells`` then every chain
+    in turn, so ``cells + flops`` whatever the chain count; with scan compression it is one load of the codec
+    (``shifts``: the longest chain plus the warm-up, at least the boundary register)."""
+    from .jtag import tap_cycles
+    return lambda length: tap_cycles(patterns, shifts(length) if shifts else cells + flops) * tck_ns * 1e-6
+
+
 def p_strict(ctx) -> bool:
     return bool(ctx.params.get("strict", True))
 
@@ -542,10 +551,18 @@ def sift_stitch(ctx):
         lo, hi, shifts_of = 1, ports, None
         if n_comp:  # the internal chains, compression.chains at most, more than the scan pins; a load is the
             lo, hi, shifts_of = ports + 1, n_comp, codec_shifts(s, db_, ports)  # longest plus the warm-up
-        choice = fewest_chains(ctx.session, hi, mixing, se, si, so, (db_.get("flops") or {}).get("scannable"),
-                               -(-est * (100 + ESTIMATE_HEADROOM_PCT) // 100), float(s["replay"]["period"]),
-                               float(target), lo=lo, shifts=shifts_of)
+        flops = (db_.get("flops") or {}).get("scannable")
+        pats = -(-est * (100 + ESTIMATE_HEADROOM_PCT) // 100)
+        tap_ms = None
+        if virtual:  # access: jtag: every load goes through the TAP at TCK, the boundary register then the chains
+            tap_ms = tap_time(pats, len((db_.get("jtag") or {}).get("cells") or []), int(flops or 0),
+                              float(s["tap"]["tck_period"]), shifts_of)
+        choice = fewest_chains(ctx.session, hi, mixing, se, si, so, flops, pats, float(s["replay"]["period"]),
+                               float(target), lo=lo, shifts=shifts_of, time_ms=tap_ms)
         choice["estimated_patterns"] = est
+        if tap_ms:
+            choice["through"] = "tap"
+            choice["tck_ns"] = float(s["tap"]["tck_period"])
         if n_comp:
             choice["compression"] = True
         n = choice["chains"]
@@ -853,10 +870,13 @@ ESTIMATE_HEADROOM_PCT = 10  # chains are chosen for 10 % more patterns than sift
 
 
 def fewest_chains(session, ports: int, mixing: str, se: str, si: str, so: str, flops, patterns: int,
-                  period_ns: float, target_ms: float, lo: int = 1, shifts=None) -> dict:
-    """The fewest chains (``lo`` to ``ports``) whose estimated test time meets ``target_ms``, else ``ports``:
-    {chains, length, estimate_ms, target_ms, met, patterns}. The time falls as chains are added: searched.
-    ``shifts``: shifts per load for a longest chain (scan compression: plus the LFSR's warm-up)."""
+                  period_ns: float, target_ms: float, lo: int = 1, shifts=None, time_ms=None) -> dict:
+    """The fewest chains (``lo`` to ``ports``) whose estimated test time meets ``target_ms``, else the fewest that
+    reach the shortest time (``ports`` through scan ports; through the TAP, where the time hardly depends on the
+    chain count, fewer): {chains, length, estimate_ms, target_ms, met, patterns}. The time falls as chains are
+    added: searched.
+    ``shifts``: shifts per load for a longest chain (scan compression: plus the LFSR's warm-up). ``time_ms``: the
+    time for a longest chain instead of the scan ports' (``tap_time``: through the TAP)."""
     def at(n):
         try:
             length = chain_length(session, n, mixing, se, si, so, flops) if n > 1 else None
@@ -867,20 +887,22 @@ def fewest_chains(session, ports: int, mixing: str, se: str, si: str, so: str, f
             ops.dft_config(session, 1, mixing, se, si, so, None, report=False)
             if ops.planned_chains(session) > 1:
                 return None
+        if time_ms:
+            return length, time_ms(length)
         return length, test_time(patterns, shifts(length) if shifts else length, period_ns)
     hi, best = ports, None
     top = at(ports)
     if top is None:
         raise ValueError(f"sift_stitch: {ports} chains are fewer than the clock domains under {mixing}")
     best = (ports, *top)
-    if top[1] <= target_ms:
-        while lo < hi:
-            mid = (lo + hi) // 2
-            r = at(mid)
-            if r is not None and r[1] <= target_ms:
-                hi, best = mid, (mid, *r)
-            else:
-                lo = mid + 1
+    goal = target_ms if top[1] <= target_ms else top[1]  # unmet: as fast as it gets, with the fewest chains
+    while lo < hi:
+        mid = (lo + hi) // 2
+        r = at(mid)
+        if r is not None and r[1] <= goal:
+            hi, best = mid, (mid, *r)
+        else:
+            lo = mid + 1
     n, length, ms = best
     return {"chains": n, "length": length, "estimate_ms": round(ms, 3), "target_ms": target_ms,
             "met": ms <= target_ms, "patterns": patterns}

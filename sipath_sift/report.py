@@ -301,14 +301,25 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                               f"{jt_['time_ms']} ms" + (f"; first: {jt_['fails'][0]}" if jt_["fails"] else "")))
     # test-time target
     tgt = (db_.get("stitch") or {}).get("target")
-    if tgt and vol:
+    why = ("" if tgt and tgt["met"] else "; no chain count up to "
+           f"{'compression.chains' if (tgt or {}).get('compression') else 'chains.max'} met it")
+    if tgt and tgt.get("through") == "tap":  # access: jtag: the test is the SVF, through the TAP at TCK
+        js = (replay or {}).get("jtag_scan") or {}
+        if js.get("cycles") is None or not js.get("tck_ns"):
+            items.append(("test time", "omitted", "the patterns through JTAG were not timed"))
+        else:
+            ok = js["cycles"] * js["tck_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
+            items.append(("test time", "passed" if ok else "failed",
+                          f"{js['time_ms']} ms through the TAP at a {js['tck_ns']:g} ns TCK ({js['of']} patterns, "
+                          f"{js['length']}-bit data register; target {tgt['target_ms']:g} ms; "
+                          f"{tgt['chains']} chain(s) chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
+                          f"{tgt['estimate_ms']} ms" + why + ")"))
+    elif tgt and vol:
         ok = vol["cycles"] * vol["period_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
         items.append(("test time", "passed" if ok else "failed",
                       f"{vol['time_ms']} ms with {vol['chains']} chain(s) of up to {vol['shift_length']} "
                       f"(target {tgt['target_ms']:g} ms; chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
-                      f"{tgt['estimate_ms']} ms" + ("" if tgt["met"] else "; no chain count up to "
-                                                     f"{'compression.chains' if tgt.get('compression') else 'chains.max'} met it")
-                      + ")"))
+                      f"{tgt['estimate_ms']} ms" + why + ")"))
     # replay
     if not replay:
         items.append(("pattern replay", "omitted", "no replay in the run"))
@@ -462,8 +473,12 @@ def markdown(top: str, v: dict, db_: dict, signoff: dict | None, vol: dict | Non
                 f"| patterns | {vol['patterns']} |",
                 f"| chains, longest | {vol['chains']}, {vol['shift_length']} |",
                 f"| tester cycles | {vol['cycles']} ({vol['period_ns']:g} ns each) |",
-                f"| test time | {vol['time_ms']} ms |",
-                f"| data | {vol['data_bits']} bits, {vol['care_bits']} compared or applied (rest X) |"]
+                f"| test time | {vol['time_ms']} ms |"]
+        js = (replay or {}).get("jtag_scan") or {}
+        if js.get("cycles") is not None and js.get("tck_ns"):  # through the TAP: the SVF
+            out += [f"| through the TAP (SVF) | {js['time_ms']} ms: {js['cycles']} TCK cycles of {js['tck_ns']:g} ns, "
+                    f"{js['length']}-bit data register |"]
+        out += [f"| data | {vol['data_bits']} bits, {vol['care_bits']} compared or applied (rest X) |"]
     if files:
         out += ["", "## Files", ""] + [f"- {k}: `{p}`" for k, p in files.items()]
     return "\n".join(out) + "\n"

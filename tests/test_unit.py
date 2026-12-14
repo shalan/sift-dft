@@ -599,6 +599,21 @@ class TestTime(unittest.TestCase):
         r = steps.fewest_chains(Plan(), 8, "no_mix", "se", "si_{}", "so_{}", 100, 10, 100.0, 0.03, lo=3,
                                 shifts=lambda L: L + 6)
         self.assertEqual((r["chains"], r["length"], r["met"]), (5, 20, True))
+        # access: jtag: through the TAP the data register is the boundary register and every chain, whatever the
+        # chain count: 10 patterns, 26 cells and 100 flops at a 100 ns TCK take (11 * 131 + 20) TCKs = 0.1461 ms
+        from sipath_sift.jtag import tap_cycles
+        self.assertEqual(tap_cycles(10, 126), 11 * 131 + 20)
+        tap = steps.tap_time(10, 26, 100, 100.0)
+        self.assertAlmostEqual(tap(25), tap(100))
+        self.assertAlmostEqual(tap(25), 0.1461)
+        r = steps.fewest_chains(Plan(), 8, "no_mix", "se", "si_{}", "so_{}", 100, 10, 100.0, 0.2, time_ms=tap)
+        self.assertEqual((r["chains"], r["met"]), (1, True))  # more chains do not help: the fewest
+        r = steps.fewest_chains(Plan(), 8, "no_mix", "se", "si_{}", "so_{}", 100, 10, 100.0, 0.1, time_ms=tap)
+        # unmet: the fewest chains at the shortest time, one here (through scan ports it would be 0.0285 ms)
+        self.assertEqual((r["chains"], r["met"], r["estimate_ms"]), (1, False, 0.146))
+        # with scan compression it is one load of the codec, at least the boundary register (60 cells)
+        tap = steps.tap_time(10, 60, 100, 100.0, shifts=lambda L: max(L + 6, 60))
+        self.assertAlmostEqual(tap(25), (11 * 65 + 20) * 1e-4)
         s = {"compression": {"decompressor": "lfsr", "lfsr_bits": 24, "warmup": None}}
         self.assertEqual(steps.codec_shifts(s, {}, 2)(40), 48)
         self.assertEqual(steps.codec_shifts(s, {"jtag": {"scan": True, "cells": [{}] * 60}}, 1)(40), 60)
@@ -655,6 +670,20 @@ class Report(unittest.TestCase):
         v = report.verdict(db2, self.SIGNOFF, self.REPLAY, 95, "", vol)
         self.assertEqual([s for n, s, _ in v["items"] if n == "test time"], ["failed"])
         self.assertEqual(v["verdict"], "failed")
+        # access: jtag: judged on the SVF's time through the TAP, not on the scan ports' (which would pass)
+        db3 = {**self.DB, "stitch": {"target": {"target_ms": 0.05, "estimate_ms": 0.04, "patterns": 3, "met": True,
+                                                "chains": 1, "through": "tap", "tck_ns": 100.0}}}
+        vol = {**vol, "time_ms": 0.01, "cycles": 100, "patterns": 3, "data_bits": 10, "care_bits": 8}
+        js = {"replayed": 3, "failed": 0, "of": 3, "length": 54, "cycles": 256, "tck_ns": 100.0, "time_ms": 0.026}
+        v = report.verdict(db3, self.SIGNOFF, {**self.REPLAY, "jtag_scan": js}, 95, "", vol)
+        row = [(s, d) for n, s, d in v["items"] if n == "test time"]
+        self.assertEqual(row[0][0], "passed")
+        self.assertIn("0.026 ms through the TAP at a 100 ns TCK", row[0][1])
+        v = report.verdict(db3, self.SIGNOFF, {**self.REPLAY, "jtag_scan": {**js, "cycles": 600, "time_ms": 0.06}},
+                           95, "", vol)
+        self.assertEqual([s for n, s, _ in v["items"] if n == "test time"], ["failed"])
+        md = report.markdown("t", v, db3, self.SIGNOFF, vol, {}, {**self.REPLAY, "jtag_scan": js})
+        self.assertIn("| through the TAP (SVF) | 0.026 ms: 256 TCK cycles of 100 ns, 54-bit data register |", md)
 
     def test_markdown_and_volume(self):
         g, m = ShiftOrder().model()

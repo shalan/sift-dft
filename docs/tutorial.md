@@ -321,8 +321,9 @@ extensions:
   must be 1;
 - the target goes because through the TAP every pattern shifts through one
   long register, TDI, the boundary cells and every chain in turn, at TCK. More
-  chains no longer shorten the test, and `chains.test_time_ms` judges the time
-  on scan ports, which this chip no longer has.
+  chains no longer shorten the test. With `access: jtag` a target is judged on
+  that time, and 0.05 ms cannot be met at the default 100 ns TCK: the run below
+  takes 0.185 ms.
 
 ```bash
 python3 -m sipath run design.yaml runs/step5 -v

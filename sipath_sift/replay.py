@@ -171,11 +171,11 @@ def _jtag_scan(ctx, db_: dict, mdl, g: Graph, net: str, top: str, out_dir: str, 
     log = run_tool(ctx, ["vvp", "-n", vvp], ctx.path(f"sift_jtag_scan{tag}_sim.log"))
     m = re.search(r"SIFT_SCAN_RESULT patterns=(\d+) failed=(\d+) mismatches=(\d+)", log)
     T = streams["length"]
-    cycles = (len(mdl.patterns) + 1) * (T + 5 + idle) + 20  # each SDR: Idle to Shift-DR, T shifts, back to Idle
+    cycles = jtag.tap_cycles(len(mdl.patterns), T, idle)
     return {"replayed": int(m.group(1)) if m else 0, "failed": int(m.group(2)) if m else 0,
             "mismatches": int(m.group(3)) if m else 0, "of": len(mdl.patterns), "length": T, "svf": svf_path,
             "instruction": "SCAN_AS" if tdf else "SCAN", "idle": idle, **({"fast_clocks": fast} if fast else {}),
-            "testbench": tb, "cycles": cycles, "time_ms": round(cycles * tck * 1e-6, 3),
+            "testbench": tb, "cycles": cycles, "tck_ns": tck, "time_ms": round(cycles * tck * 1e-6, 3),
             "fails": re.findall(r"SIFT_SCAN_FAIL (.*)", log)[:10], "sim_s": round(time.time() - t0, 1)}
 
 
@@ -332,8 +332,10 @@ def _report(ctx, db_: dict, res: dict, mdl, files: dict) -> dict:
     ln = report.line(v)
     logging.getLogger("sipath").log(logging.INFO if v["verdict"] == "passed" else logging.WARNING,
                                     "%s: %s (%s)", ctx.design.top, ln, mpath)
-    ctx.metrics.update(sift_dft_pass=v["verdict"] == "passed", sift_test_cycles=vol["cycles"],
-                       sift_test_time_ms=vol["time_ms"], sift_data_bits=vol["data_bits"])
+    js = res.get("jtag_scan") or {} if res else {}
+    tap = access.virtual(db_) and js.get("time_ms") is not None  # access: jtag: the test goes through the TAP
+    ctx.metrics.update(sift_dft_pass=v["verdict"] == "passed", sift_test_cycles=js["cycles"] if tap else vol["cycles"],
+                       sift_test_time_ms=js["time_ms"] if tap else vol["time_ms"], sift_data_bits=vol["data_bits"])
     return {"md": mpath, "html": hpath, "line": ln, "verdict": v}
 
 

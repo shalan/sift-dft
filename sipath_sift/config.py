@@ -26,7 +26,9 @@ CHAINS = {
     "clock_mixing": F("str", "no_mix: one clock and edge per chain; clock_mix: mixed", choices=("no_mix", "clock_mix")),
     "rebalance": F("bool", "scan_opt -rebalance_chains (default true)"),
     "test_time_ms": F("float", "test-time target: sift_stitch makes the fewest chains (up to max) whose estimated "
-                      "test time at extensions.sift.replay.period meets it (patterns estimated by sift_prep, plus 10 %)"),
+                      "test time at extensions.sift.replay.period meets it (patterns estimated by sift_prep, plus 10 %); "
+                      "with access: jtag the time through the TAP at tap.tck_period, which the chain count changes "
+                      "only with scan compression"),
 }
 CONSTRAINTS = {
     "hold": F("dict", "inputs held during test: {port: 0|1}; asynchronous resets driven by an input are added"),
