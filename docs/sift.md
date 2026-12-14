@@ -264,11 +264,14 @@ fault grading proves every fault Quaigh missed with ABC, and with top-up it
 keeps the input ABC found for each testable one as a new pattern. Compaction
 then runs over Quaigh's patterns and these together.
 
-**How far it goes.** On picorv32, 20 chains on 2 pins cut the test data 9.4×
-for 0.45 pp of test coverage, and 40 chains 12.4× for 1.70 pp (see Results).
-The data cut is smaller than the cut in shift cycles because the primary inputs
-and outputs, about 408 bits per pattern there, are not compressed. Broadcast
-scan-ins lose coverage quickly as more chains share a pin.
+**How far it goes.** On picorv32, 40 chains on 2 pins behind a 24-bit LFSR
+cut the test data 11.3× and the test time 31× with no coverage lost: 99.98 %,
+as without compression (see Results). Broadcast scan-ins lose coverage quickly
+as more chains share a pin: 0.45 pp at 20 chains (9.4× less data), 1.70 pp at
+40 (12.4×). The data cut is smaller than the cut in shift cycles because the
+primary inputs and outputs, about 408 bits per pattern there, are not
+compressed, and every unload is compared for all its shifts (the last 8 also
+check the decompressor itself).
 
 **Why X-masking is off by default.** SiFT's test view has no unknown values:
 every flop is scanned or held in clear or preset, and macro outputs are blocked.
@@ -932,17 +935,27 @@ makes all 20 replayed patterns fail, and a block whose gate never closes fails
 
 Scan compression (`chains.max: 2`, `compression.chains` 20 or 40) on
 picorv32, against the same design with 2 chains of 798 and no codec,
-2026-12-14; all three DFT PASSED, and the replay (200 patterns on Verilator, 64
+2026-12-14; every run DFT PASSED, and the replay (200 patterns on Verilator, 64
 on Icarus) runs on the routed netlist with the codec:
 
 | picorv32 | codec | shifts per load | patterns | test coverage | lost to compression | data bits | less data | test time |
 |---|---|---|---|---|---|---|---|---|
 | 2 × 798, no codec | | 798 | 1,098 | 99.98 % | | 3,952,800 | | 87.81 ms |
-| 20 chains on 2 pins | 38 cells | 80 | 579 | 99.53 % | 232 faults | 421,512 | 9.4× | 4.70 ms |
-| 40 chains on 2 pins | 78 cells | 40 | 560 | 98.28 % | 861 faults | 318,080 | 12.4× | 2.30 ms |
+| 20 chains, broadcast | 38 cells | 80 | 579 | 99.53 % | 232 faults | 421,512 | 9.4× | 4.70 ms |
+| 40 chains, broadcast | 78 cells | 40 | 560 | 98.28 % | 861 faults | 318,080 | 12.4× | 2.30 ms |
+| 40 chains, 24-bit LFSR | 171 cells | 48 (8 of warm-up) | 581 | 99.98 % | none | 348,600 | 11.3× | 2.85 ms |
 
-gcd8 with 4 chains on 1 pin and X-masking: 22 patterns, 95.87 % test
-coverage, replayed on Verilator and Icarus. With chain 0's mask bit set,
+With the LFSR, Quaigh made 1,777 patterns in 206 s; it missed 208 faults that
+ABC then found a test for, and the SAT top-up added those 208 patterns.
+Compaction kept 581 of the 1,985. The 8 faults left are ABC's aborts, as
+without compression.
+
+gcd8 with 4 chains on 1 pin and X-masking (`examples/gcd8_cmp_sift.yaml`): with
+broadcast, 22 patterns, 95.87 % test coverage, 48 faults lost to compression;
+with an 8-bit LFSR (13 shifts per load), 36 patterns, 98.57 %, 17 lost (one pin
+carries 13 bits per load for 28 cells). Both replayed on Verilator and Icarus.
+Moving one input of a phase shifter to the wrong LFSR stage in the routed
+netlist makes all 36 patterns fail. In the broadcast run, with chain 0's mask bit set,
 breaking that chain (stuck at 0, then at 1) changes nothing at the scan-out
 pin; without the mask the break shows.
 

@@ -2,13 +2,14 @@
 
 ## M4 (compression) — started 2026-12-13
 
-Exit: 10× test-data reduction with ≤ 0.5 pp coverage loss on picorv32 (H1). Not met yet: step 1 reaches one
-or the other, not both.
+Exit: 10× test-data reduction with ≤ 0.5 pp coverage loss on picorv32 (H1). Met 2026-12-14 by step 2: 40
+chains behind a 24-bit LFSR, 11.3× less data and 31× less test time, 99.98 % test coverage as without
+compression (no coverage lost).
 
 | task | state |
 |---|---|
 | H1 step 1: broadcast scan-ins, XOR compactor, X-masking | done: `compression.chains` internal chains behind the `chains.max` scan pins (`compress.py`). `sift_stitch` stitches the internal chains to ports of their own, then adds the codec (`ops.insert_codec`): a buffer from scan-in pin `c mod m` to each chain, a balanced tree of XOR2s from the chains on a pin to its scan-out, and with `compression.x_mask` a mask register (one plain flop per chain, loaded through `pins.mask`, held while the response unloads) whose bits take chains out of the compactor. Rules, chains, equivalence and timing see the internal chains through an access view; the codec is skipped like the clock control. ATPG runs on the test view with the codec folded in (one input per scan pin and shift, one output per scan-out pin and shift), so Quaigh's patterns are already pin streams; STIL (no ScanStructures; the codec in a comment) and the testbench shift those, and the replay runs on the routed netlist with the codec. A fault the compressed view leaves untestable is proven again on the view without the codec: testable there, it counts as missed ("lost to compression"). Results below. gcd8, 4 chains on 1 pin with X-masking: DFT PASSED, 22 patterns, 95.87 %, replayed on Verilator and Icarus; with chain 0's mask bit set, breaking that chain (stuck at 0, then 1) changes nothing at the pin, without the mask it shows. The gcd8 example and gcd8 with JTAG and clock control still pass. Not yet with `access: jtag|both`, `at_speed.mode: occ`, `atpg.transition` or `chains.test_time_ms` (`sift_prep` refuses) |
-| H1 step 2: LFSR decompressor, X-tolerant compactor, ATPG through the decompressor | next |
+| H1 step 2: LFSR decompressor, SAT top-up | done: `compression.decompressor: lfsr` (the default; `broadcast` stays): the scan-in pins feed a `compression.lfsr_bits`-stage Fibonacci LFSR (primitive polynomials, default 24), pin `k` injected at stage `round(k·bits/m)`, every stage's D ANDed with scan enable (capture clears it, so each load starts from 0); a phase shifter feeds each chain the XOR of three stages (distinct triples). A load is `compression.warmup` shifts longer than the longest chain (default `bits/(1.5·m)`, 8 for 24 bits on 2 pins). ATPG sees each cell's pseudo-input as the XOR tree of the pin inputs that reach it (the LFSR run once on GF(2) linear forms); the STIL and testbench add one clear cycle before the first load (the register powers up unknown). `atpg.top_up` (on by default with the LFSR): each fault Quaigh misses that ABC finds testable gets ABC's counterexample as a pattern, before compaction. The LFSR is placed among its phase shifters and its stage nets repaired (picorv32 first failed signoff on one 0.20 pF net). sky130's don't-use list has no XOR3, so each phase shifter is two XOR2s. gcd8 (1 pin, 8-bit LFSR): DFT PASSED, 36 patterns, 98.57 % (broadcast: 95.87 %), replayed on Verilator and Icarus; one phase-shifter input moved to the wrong stage fails all 36. Unit tests check the view and the streams against a cycle model of the hardware (they fail with the feedback broken) and every polynomial for primitivity. The X-tolerant compactor is not done: SiFT's patterns have no unknowns, and the per-chain mask covers diagnosis |
 
 picorv32, `chains.max: 2`, 2026-12-14; all DFT PASSED (sipath's RTL equivalence inconclusive as in every picorv32
 run); replay 200 patterns on Verilator and 64 on Icarus, no mismatch:
@@ -18,6 +19,7 @@ run); replay 200 patterns on Verilator and 64 on Icarus, no mismatch:
 | none, 2 × 798 | 798 | 1,098 (2,924) | 99.98 % | | 3,952,800 | | 87.81 ms | |
 | 20 chains on 2 pins, 38 cells | 80 | 579 (2,023) | 99.53 % | 232 | 421,512 | 9.4× | 4.70 ms | 175 s |
 | 40 chains on 2 pins, 78 cells | 40 | 560 (1,809) | 98.28 % | 861 | 318,080 | 12.4× | 2.30 ms | 334 s |
+| 40 chains, 24-bit LFSR, 171 cells | 48 | 581 (1,985 with 208 from the top-up) | 99.98 % | 0 | 348,600 | 11.3× | 2.85 ms | 206 s |
 
 The data cut is smaller than the cut in shift cycles (18.7× and 38×) because the primary inputs and outputs, 408
 bits per pattern, are not compressed; the scan data alone falls 19× at 20 chains.
