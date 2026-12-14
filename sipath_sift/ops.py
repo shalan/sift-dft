@@ -232,7 +232,14 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
          "foreach n $todo { set i [$b findInst $n]; set done 0; foreach __t [$i getITerms] { "
          "set x [$__t getNet]; if {$x eq \"NULL\"} continue; __place $i $x; "
          "if {[$i isPlaced]} { set done 1; break } }; if {!$done} { lappend left $n } }; "
-         "if {[llength $left] == [llength $todo]} break; set todo $left } }"]
+         "if {[llength $left] == [llength $todo]} break; set todo $left } }",
+         # place the named instances at the centre of the placed ones in ``around`` (detailed_placement spreads
+         # them); 0 when none of those is placed
+         "proc __placemid {b names around} { set n 0; set sx 0; set sy 0; foreach a $around { "
+         "set i [$b findInst $a]; if {$i eq \"NULL\" || ![$i isPlaced]} continue; set l [$i getLocation]; "
+         "set sx [expr {$sx + [lindex $l 0]}]; set sy [expr {$sy + [lindex $l 1]}]; incr n }; "
+         "if {!$n} { return 0 }; set x [expr {$sx / $n}]; set y [expr {$sy / $n}]; foreach m $names { "
+         "set i [$b findInst $m]; $i setLocation $x $y; $i setPlacementStatus PLACED }; return 1 }"]
     buf, xor = cells["buf"], cells["xor"]
     if mask or lfsr:
         L.append(f"set __ck [__pnet $__b {q(clock)}]; set __se [__pnet $__b {q(se)}]")
@@ -351,8 +358,11 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
     L.append("foreach __c [[$__b getDft] getScanChains] { "
              "if {![regexp {(\\d+)$} [$__c getName] -> __k] || ![info exists __hd($__k)]} continue; "
              "$__c setScanIn $__hd($__k); if {$__zd($__k) ne \"NULL\"} { $__c setScanOut $__zd($__k) } }")
-    if lfsr:  # the register goes where the phase shifters it feeds went
-        L.append(f"__placeall $__b {qlist(lfsr_names)}; lappend __o {' '.join(q(x) for x in lfsr_names)}")
+    if lfsr:  # the register in the middle of the phase shifters it feeds (at the chain heads): each stage's net a
+        # star from there, not a net across the die from wherever its first phase shifter is
+        shifters = [f"{prefix}dp_{c}" for c, _ in chains]
+        L.append(f"if {{![__placemid $__b {qlist(lfsr_names)} {qlist(shifters)}]}} {{ __placeall $__b "
+                 f"{qlist(lfsr_names)} }}; lappend __o {' '.join(q(x) for x in lfsr_names)}")
     L += ["global_connect", "detailed_placement", "set __o"]
     return tcl_parse(s.value("\n".join(L)))
 

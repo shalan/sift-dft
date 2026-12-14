@@ -575,6 +575,8 @@ def sift_stitch(ctx):
         port_nets = [se, *db_["ports"]["si"], *db_["ports"]["so"]] + ([hook["net_se"]] if hook and not virtual
                                                                         else [])
         port_nets += [db_["ports"]["mask"]] if codec and db_["ports"].get("mask") else []
+        if codec and codec.get("lfsr"):  # each LFSR stage feeds phase shifters at chain heads across the block
+            port_nets += [f"{compress.PREFIX}df_{i}_q" for i in range(int(codec["lfsr"]["bits"]))]
         if virtual:  # the ports are disconnected: the nets they were on
             port_nets = list(dict.fromkeys(hook["nets"][x] for x in port_nets if x in hook["nets"]))
         buffers = ops.repair_port_nets(ctx.session, port_nets, float(p.get("scan_max_wire") or 400.0),
