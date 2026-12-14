@@ -370,9 +370,13 @@ decompressor (an LFSR) spreads each pin's bits over the chains, and an XOR
 compactor folds the chains' outputs back onto the scan-out pins. ATPG works
 through both, so its patterns are already the bits the pins carry.
 
-Compression works with direct scan pins and stuck-at patterns for now, so
-go back to step 3's design file (no `clock_nets`, no clock control, no TAP)
-and replace its chains with a codec:
+Compression also works with transition faults, clock control, a test-time
+target and the TAP (see [with SiFT's other features](sift.md#with-sifts-other-features)).
+Through the TAP it needs `chains.max: 1` and no `x_mask`, and a load can't be
+shorter than the boundary register, which on a block as small as gcd8 leaves
+little to gain. To see the codec on its own, go back to step 3's design file
+(no `clock_nets`, no clock control, no TAP) and replace its chains with a
+codec:
 
 ```yaml
 extensions:
