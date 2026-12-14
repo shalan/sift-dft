@@ -1,23 +1,91 @@
 # SiFT — design-for-test for sipath
 
 **SiFT** (*Silicon Fault Test*) is a [sipath](https://github.com/shalan/sipath)
-plugin that adds design for test to sipath's RTL-to-GDS flow:
-
-- scan chains, with test-mode fixes for designs that are not scan-ready;
-- stuck-at test patterns (Quaigh), replayed on the routed netlist;
-- IEEE 1149.1 boundary scan with a TAP, and the chains reachable through JTAG
-  alone;
-- three signoff checks: chains, equivalence and test-mode timing;
-- files for a tester: STIL, a Verilog testbench, SVF and BSDL.
+plugin that adds design for test to sipath's RTL-to-GDS flow. It inserts scan
+and boundary scan, makes the test patterns from the signed-off netlist, and
+proves before tape-out that the chains, the patterns and the TAP work on the
+routed layout.
 
 It is a separate package (distribution `sipath-sift`) that depends on sipath;
 sipath does not depend on it. It brings its own tools image.
 
+- **[Tutorial](docs/tutorial.md)**: step by step from one scan chain to
+  at-speed test through JTAG and scan compression, on sipath's gcd8.
 - **[User guide](docs/sift.md)**: setup, configuration, JTAG and OpenFrame,
   outputs, troubleshooting and limits.
 - **[Reference](docs/reference.md)**: every `extensions.sift` key, step
   parameter, check, score and template, generated from the code.
 - **[Status](STATUS.md)**: milestones and what was found while building them.
+
+## Features
+
+**Scan insertion**
+
+- DFT design-rule checks on the synthesized netlist, with test-mode fixes that
+  `sift_equiv` later proves transparent: internal resets, clock gates, clocks
+  made by logic, latches and macro outputs
+  ([design rules](docs/sift.md#design-rules-and-test-mode-fixes)).
+- Flip-flops replaced by scan flip-flops and stitched after placement, so the
+  chain order follows the layout.
+- Several balanced chains, one or more per clock domain, or chains that cross
+  domains with lockup latches ([chains](docs/sift.md#chains)).
+- The chain count chosen from a test-time target, or by scoring variants.
+- Instances kept out of the chains, held inputs and masked outputs
+  ([test constraints](docs/sift.md#test-constraints)).
+
+**Test access**
+
+- Direct scan pins (`scan_en`, `scan_in_<k>`, `scan_out_<k>`).
+- IEEE 1149.1 boundary scan and a TAP: EXTEST, SAMPLE/PRELOAD, IDCODE, INTEST
+  and BYPASS, with a BSDL file ([boundary scan](docs/sift.md#boundary-scan-and-the-tap)).
+- The chains through the TAP (instruction SCAN), next to the scan pins or
+  instead of them: JTAG-only access needs no test pins at all, and the TAP can
+  sit on pads the design leaves unused
+  ([chains through JTAG](docs/sift.md#the-chains-through-jtag)).
+- A ChipFoundry OpenFrame template that passes signoff and the frame's
+  precheck ([OpenFrame](docs/sift.md#an-openframe-chip)).
+
+**Test patterns**
+
+- Stuck-at ATPG with Quaigh on the signed-off netlist.
+- SiFT's own fault grading: every stuck-at fault on every cell pin, each one
+  missed given a class and a reason, test and fault coverage
+  ([fault classes](docs/sift.md#fault-classes)).
+- Compaction to the patterns needed for the same faults (picorv32: 1,148
+  instead of 3,121) ([compaction](docs/sift.md#compaction)).
+- Transition faults by launch-on-capture, with random patterns and a SAT
+  solver ([transition faults](docs/sift.md#transition-faults)).
+- On-chip clock control for at-speed capture from the functional clock while
+  the tester shifts slowly, through scan pins or through the TAP (instruction
+  SCAN_AS) ([on-chip clock control](docs/sift.md#on-chip-clock-control)).
+
+**Scan compression**
+
+- Many short internal chains behind a few scan pins: an LFSR decompressor with
+  a phase shifter (or broadcast scan-ins), an XOR compactor and optional
+  per-chain X-masking ([scan compression](docs/sift.md#scan-compression)).
+- ATPG through the codec, a SAT top-up for the faults Quaigh misses, and every
+  fault lost to compression counted against coverage. On picorv32: 11.3× less
+  test data and 31× less test time, with no coverage lost.
+
+**Verification and signoff**
+
+- Three required signoff checks: the chains trace as stitched (`sift_chain`),
+  the design is unchanged in functional mode (`sift_equiv`), and test mode
+  meets timing at every corner (`sift_timing`)
+  ([signoff checks](docs/sift.md#signoff-checks)).
+- Every pattern replayed on the routed gate-level netlist (Verilator, and a
+  sample on Icarus), and through the TAP pins with JTAG.
+- A JTAG self-test of the TAP and the boundary cells, and a pulse test of the
+  clock control, on the routed netlist with the PDK's cell models.
+- Coverage minimums and every replay in sipath's own verdict and exit status,
+  and a DFT section in sipath's run report.
+
+**Outputs**
+
+- STIL (IEEE 1450), a self-checking Verilog testbench, SVF and BSDL.
+- A DFT report with one verdict line, `sift.json`, `sift_*` metrics, and
+  scores for choosing among variants ([outputs](docs/sift.md#outputs)).
 
 ## Quick start
 
@@ -81,29 +149,13 @@ Every attempt records `sift_*` metrics.
 
 ## State
 
-M0 (foundation), M1 (signoff) and M2 (test architecture) are done:
+Milestones M0 (foundation) to M3 (pattern quality and at-speed) are done, and
+M4's goal, scan compression with 10× less test data and at most 0.5 pp of
+coverage lost on picorv32, is met. Next: compression together with JTAG
+access, clock control and transition faults, then M5 (memory BIST, IEEE
+1500/1687, diagnosis, test points). See [STATUS.md](STATUS.md).
 
-- several chains, clock domains, a test-time target;
-- boundary scan, the chains through JTAG, and JTAG-only access;
-- an OpenFrame template that passes signoff and ChipFoundry's precheck.
-
-M3 has started: `sift_atpg` now grades every stuck-at fault and says why
-each missed one is missed ([fault classes](docs/sift.md#fault-classes)), and
-it keeps only the patterns needed to detect the same faults
-([compaction](docs/sift.md#compaction); picorv32: 1,148 instead of 3,121).
-With `atpg.transition` it also makes at-speed patterns for transition faults by
-launch-on-capture ([transition faults](docs/sift.md#transition-faults);
-picorv32: 99.99 % test coverage, 1,473 patterns). The tester gives the two
-clock pulses, or with `at_speed.mode: occ` a small block at each clock port
-makes them from the functional clock while the tester shifts on a slow clock
-or, through JTAG, on TCK under the TAP's SCAN_AS instruction
-([on-chip clock control](docs/sift.md#on-chip-clock-control)).
-
-It is tested on sky130 hd only. It supports full scan, stuck-at and
-transition faults, on-chip clock control with direct scan access or
-through the TAP, and scan compression with an LFSR decompressor and an XOR
-compactor ([scan compression](docs/sift.md#scan-compression)). See
-[limits](docs/sift.md#limits).
+It is tested on sky130 hd only. See [limits](docs/sift.md#limits).
 
 ## Tests
 
