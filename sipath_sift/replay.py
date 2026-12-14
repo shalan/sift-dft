@@ -225,8 +225,9 @@ def checks(res: dict, rpath: str) -> dict:
     for key, js in (("sift_jtag_scan", res.get("jtag_scan")),
                     ("sift_jtag_scan_as", (res.get("transition") or {}).get("jtag_scan"))):
         if js:
-            out[key] = chk(js.get("replayed", 0) > 0 and not js.get("failed"),
-                           f"{js.get('replayed', 0)} of {js.get('of', '?')} patterns through the TAP "
+            n = js.get("replayed", 0)
+            out[key] = chk(n > 0 and not js.get("failed"),
+                           f"{n - js.get('failed', 0)} of {n} patterns (of {js.get('of', '?')}) through the TAP "
                            f"({js.get('instruction', 'SCAN')})" + (f"; {js['failed']} failed" if js.get("failed") else "")
                            + (f"; {js['reason']}" if js.get("reason") else ""), js.get("svf"), js.get("testbench"))
     if res.get("occ"):

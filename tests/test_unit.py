@@ -1698,6 +1698,10 @@ class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks
         self.assertEqual(c["sift_occ_pulse"]["status"], "failed")
         self.assertEqual((c["sift_tdf_replay"]["status"], c["sift_tdf_replay"]["required"]), ("skipped", False))
         self.assertNotIn("sift_jtag_scan", c)
+        res["jtag_scan"] = {"replayed": 8, "failed": 0, "of": 32, "instruction": "SCAN"}
+        self.assertEqual(replay.checks(res, "r.json")["sift_jtag_scan"]["detail"],
+                         "8 of 8 patterns (of 32) through the TAP (SCAN)")
+        del res["jtag_scan"]
         res["icarus_sample"]["failed"] = 1
         res["jtag_scan"] = {"replayed": 0, "failed": 0, "reason": "inputs without a boundary cell"}
         c = replay.checks(res, "r.json")
