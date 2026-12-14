@@ -512,8 +512,30 @@ It then lists:
 - coverage, and every fault's class with the commonest reasons;
 - test time and data volume.
 
-sipath's `report.md` links to it. The verdict is also logged as one line and
-kept in the attempt's outputs as `sift_verdict`.
+sipath's `report.md` links to it, and has a "DFT" section after its Steps
+table with SiFT's verdict and its table. The verdict is also logged as one
+line and kept in the attempt's outputs as `sift_verdict`.
+
+**In sipath's verdict.** Besides its signoff checks (`sift_chain`,
+`sift_equiv`, `sift_timing`), SiFT puts these into the run's verdict, so
+they set the exit status:
+
+| check | step | required |
+|---|---|---|
+| `sift_test_coverage` | `sift_atpg` | when `atpg.min_coverage` is set (otherwise reported as skipped) |
+| `sift_tdf_coverage` | `sift_atpg`, with `atpg.transition` | when `atpg.transition_min_coverage` is set |
+| `sift_scan_replay` | `sift_replay` | yes: the patterns on the routed netlist (Verilator, and Icarus's sample) |
+| `sift_tdf_replay` | `sift_replay`, with transition patterns | yes |
+| `sift_jtag_selftest` | `sift_replay`, with a TAP | yes |
+| `sift_jtag_scan`, `sift_jtag_scan_as` | `sift_replay`, with `access: jtag` | yes |
+| `sift_occ_pulse` | `sift_replay`, with `at_speed.mode: occ` | yes |
+
+A coverage below the minimum or a replay that fails no longer stops the run:
+the step finishes, its patterns, replay and report are all written, and the
+failed check fails the verification and the exit status. A replay that
+cannot run at all (no simulator result, chains broken on the final netlist)
+still fails its step. This needs sipath with #219 (`0980211` or later); an
+older sipath ignores the checks and leaves the section out.
 
 **Metrics** (`sift_*` in every attempt, so sipath's tables and scores see them):
 
@@ -650,7 +672,12 @@ extensions:
 
 `sift_prep` puts a small block at each clock port (`at_speed.domains`, default
 every SDC clock port that clocks scan flops), ahead of every load of the
-port's net:
+port's net. A clock you leave out of a hand-set `at_speed.domains` gets no
+block: in a transition capture its flops get one pulse at the slow clock's
+rate (under JTAG's SCAN_AS, the TCK-rate Capture-DR pulse), not launch and
+capture at speed. Launch-on-capture patterns do not model that, so
+`sift_atpg` makes no transition patterns for such a design and says why
+(with `atpg.transition_min_coverage` set, its coverage check fails).
 
 - a clock buffer at its input, so the clock pin's net has one load: no
   clock tree buffers that net, and on a pad far from the core (OpenFrame)

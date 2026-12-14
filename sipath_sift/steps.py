@@ -187,6 +187,7 @@ def sift_prep(ctx):
                                ctx.pdk.tie_lo, occ.find_clock_buffer(lib, du(ctx.pdk, d)))
         occ_rec = occ.insert(m2, block, domains, slow, tm, se, asp)
         occ_rec["flops"] = occ.count_flops(m2, lib)
+        occ_rec["mux_out"] = mux[2]  # the mux's output pin: the pulse test probes it (X on sky130, Z on gf180)
         if virtual:  # access: jtag: test mode, the slow clock and at_speed come from the TAP (SCAN, SCAN_AS)
             if not any(f["fix"] == "scan_tm" for f in fixes):
                 fixes.append(jtag.test_mode_net(m2, lib, tm, du(ctx.pdk, d)))

@@ -59,7 +59,8 @@ AT_SPEED = {
               "clock; with access: jtag the TAP's SCAN_AS instruction selects them, its gated TCK is the slow clock)",
               choices=("external", "occ")),
     "domains": F("list[str]", "occ: the clock ports that get the clock control; default every SDC clock port "
-                 "clocking scan flops"),
+                 "clocking scan flops (a clock left out gets one slow pulse in a transition capture, which "
+                 "transition patterns do not model: none are made then)"),
     "period": F("number", "the period of the launch and capture pulses (ns); default the clock's period in the "
                 "design's SDC"),
 }
