@@ -195,6 +195,101 @@ def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, l
             "net_se": prefix + "se", "added": names}
 
 
+def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: list[str], si: list[str],
+                 so: list[str], se: str, cells: dict, prefix: str, mask: str | None = None,
+                 clock: str | None = None) -> list[str]:
+    """Scan compression's codec (sipath_sift.compress) on the stitched block. ``chains``: [(c, p)]: chain ``c``
+    was stitched to the ports ``temp_si[c]`` / ``temp_so[c]`` and goes on scan pin ``p``. A buffer
+    ``<prefix>bi_<c>`` from scan-in port ``si[p]`` now drives its first scan-in pins (moved to the net
+    ``<prefix>h_<c>``), and its scan-out (through ``<prefix>mk_<c>``, scan-out AND NOT mask bit, with ``mask``)
+    goes into the XOR tree ``<prefix>x_<p>_<k>`` of scan-out port ``so[p]`` (a buffer ``<prefix>bo_<p>`` for a
+    single chain). With ``mask`` (a port): the mask shift register ``<prefix>mr_<c>``
+    from it on ``clock``, and the hold register ``<prefix>ms_<c>`` that takes it while ``se`` is 0
+    (mux ``<prefix>mm_<c>``). ``cells``: compress.tcl_cells. The temporary ports are disconnected (drop_ports
+    removes them) and OpenROAD's scan-chain records point at the pins that replace them. The instances added."""
+    L = ["set __b [ord::get_db_block]; set __db [ord::get_db]; set __o {}",
+         "proc __mk {b db m n} { set i [odb::dbInst_create $b [$db findMaster $m] $n]; "
+         "if {$i eq \"NULL\"} { error \"cannot make $n ($m)\" }; return $i }",
+         "proc __pnet {b p} { set t [$b findBTerm $p]; if {$t eq \"NULL\"} { error \"port $p not found\" }; "
+         "set x [$t getNet]; if {$x eq \"NULL\"} { set x [$b findNet $p]; "
+         "if {$x eq \"NULL\"} { set x [odb::dbNet_create $b $p] }; $t connect $x }; return $x }",
+         "proc __new {b n} { set x [$b findNet $n]; if {$x eq \"NULL\"} { set x [odb::dbNet_create $b $n] }; "
+         "return $x }",
+         "proc __place {i net} { foreach __t [$net getITerms] { set __j [$__t getInst]; if {$__j ne $i && "
+         "[$__j isPlaced]} { set l [$__j getLocation]; $i setLocation [lindex $l 0] [lindex $l 1]; "
+         "$i setPlacementStatus PLACED; return } } }",
+         "proc __drv {n} { if {$n eq \"NULL\"} { return NULL }; foreach __i [$n getITerms] { "
+         "if {[$__i isOutputSignal]} { return $__i } }; return NULL }"]
+    buf, xor = cells["buf"], cells["xor"]
+    if mask:
+        L.append(f"set __ck [__pnet $__b {q(clock)}]; set __se [__pnet $__b {q(se)}]; "
+                 f"set __prev [__pnet $__b {q(mask)}]")
+    leaves: dict[int, list[str]] = {}
+    for c, p in chains:
+        bi = f"{prefix}bi_{c}"
+        # the first scan-in pins move to a net of their own: the temporary port may still be written, on its net
+        L.append(f"set __h0 [__pnet $__b {q(temp_si[c])}]; [$__b findBTerm {q(temp_si[c])}] disconnect; "
+                 f"set __h [__new $__b {q(prefix + 'h_' + str(c))}]; "
+                 "foreach __it [$__h0 getITerms] { $__it disconnect; $__it connect $__h }; "
+                 f"set __g [__mk $__b $__db {q(buf['master'])} {q(bi)}]; "
+                 f"[$__g findITerm {q(buf['a'])}] connect [__pnet $__b {q(si[p])}]; "
+                 f"[$__g findITerm {q(buf['x'])}] connect $__h; __place $__g $__h; lappend __o {q(bi)}; "
+                 f"set __z [__pnet $__b {q(temp_so[c])}]; [$__b findBTerm {q(temp_so[c])}] disconnect; "
+                 f"set __leaf_{c} $__z; set __hd({c}) [$__g findITerm {q(buf['x'])}]; set __zd({c}) [__drv $__z]")
+        if mask:
+            fl, mx, an = cells["flop"], cells["mux"], cells["andn"]
+            mr, ms, mm, mk = (f"{prefix}{x}_{c}" for x in ("mr", "ms", "mm", "mk"))
+            L.append(
+                f"set __r [__mk $__b $__db {q(fl['master'])} {q(mr)}]; set __rq [__new $__b {q(mr + '_q')}]; "
+                f"[$__r findITerm {q(fl['clk'])}] connect $__ck; [$__r findITerm {q(fl['d'])}] connect $__prev; "
+                f"[$__r findITerm {q(fl['q'])}] connect $__rq; set __prev $__rq; "
+                f"set __s [__mk $__b $__db {q(fl['master'])} {q(ms)}]; set __sq [__new $__b {q(ms + '_q')}]; "
+                f"set __u [__mk $__b $__db {q(mx['master'])} {q(mm)}]; set __ux [__new $__b {q(mm + '_x')}]; "
+                f"[$__u findITerm {q(mx['a'])}] connect $__rq; [$__u findITerm {q(mx['b'])}] connect $__sq; "
+                f"[$__u findITerm {q(mx['s'])}] connect $__se; [$__u findITerm {q(mx['x'])}] connect $__ux; "
+                f"[$__s findITerm {q(fl['clk'])}] connect $__ck; [$__s findITerm {q(fl['d'])}] connect $__ux; "
+                f"[$__s findITerm {q(fl['q'])}] connect $__sq; "
+                f"set __k [__mk $__b $__db {q(an['master'])} {q(mk)}]; set __kx [__new $__b {q(mk + '_x')}]; "
+                f"[$__k findITerm {q(an['a'])}] connect $__z; [$__k findITerm {q(an['b'])}] connect $__sq; "
+                f"[$__k findITerm {q(an['x'])}] connect $__kx; set __leaf_{c} $__kx; "
+                f"foreach __i [list $__k $__u $__s $__r] {{ __place $__i $__z }}; "
+                f"lappend __o {q(mr)} {q(ms)} {q(mm)} {q(mk)}")
+        leaves.setdefault(p, []).append(f"$__leaf_{c}")
+    for p, lv in sorted(leaves.items()):
+        if len(lv) == 1:
+            bo = f"{prefix}bo_{p}"
+            L.append(f"set __g [__mk $__b $__db {q(buf['master'])} {q(bo)}]; "
+                     f"[$__g findITerm {q(buf['a'])}] connect {lv[0]}; "
+                     f"[$__g findITerm {q(buf['x'])}] connect [__pnet $__b {q(so[p])}]; __place $__g {lv[0]}; "
+                     f"lappend __o {q(bo)}")
+            continue
+        k = 0
+        level = list(lv)
+        while len(level) > 1:
+            nxt = []
+            for a in range(0, len(level) - 1, 2):
+                x = f"{prefix}x_{p}_{k}"
+                last = len(level) == 2
+                out = f"[__pnet $__b {q(so[p])}]" if last else f"[__new $__b {q(x + '_x')}]"
+                L.append(f"set __g [__mk $__b $__db {q(xor['master'])} {q(x)}]; "
+                         f"[$__g findITerm {q(xor['a'])}] connect {level[a]}; "
+                         f"[$__g findITerm {q(xor['b'])}] connect {level[a + 1]}; set __xo {out}; "
+                         f"[$__g findITerm {q(xor['x'])}] connect $__xo; __place $__g {level[a]}; "
+                         f"set __n_{p}_{k} $__xo; lappend __o {q(x)}")
+                nxt.append(f"$__n_{p}_{k}")
+                k += 1
+            if len(level) % 2:
+                nxt.append(level[-1])
+            level = nxt
+    # OpenROAD's scan-chain records (DEF SCANCHAINS) name the temporary ports: point them at the pins replacing
+    # them (chain_<k> was stitched to temp_si[k] / temp_so[k]), or writing a DEF fails once the ports are gone
+    L.append("foreach __c [[$__b getDft] getScanChains] { "
+             "if {![regexp {(\\d+)$} [$__c getName] -> __k] || ![info exists __hd($__k)]} continue; "
+             "$__c setScanIn $__hd($__k); if {$__zd($__k) ne \"NULL\"} { $__c setScanOut $__zd($__k) } }")
+    L += ["global_connect", "detailed_placement", "set __o"]
+    return tcl_parse(s.value("\n".join(L)))
+
+
 def make_ports(s, ports: list[tuple[str, str]]):
     """Ports (``ports``: [(name, input|output)]) on nets of the same name (made when missing), unplaced: the ports
     execute_dft_plan connects chains to when the test ports are internal (access: jtag); the hookup removes them."""

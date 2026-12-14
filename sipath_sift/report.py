@@ -134,6 +134,21 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
     if r.get("pass"):
         det = f"{r['chains']} chain(s), lengths {r['lengths']}"
     items.append(("scan chains (sift_chain)", st, det))
+    cmp_ = db_.get("compress")
+    if cmp_:  # scan compression: what the codec buys, and what it costs
+        chains = db_.get("chains") or []
+        m = len(db_["ports"]["so"])
+        L = max((c["length"] for c in chains), default=0)
+        flat = -(-sum(c["length"] for c in chains) // m) if chains else 0
+        lost = ((db_.get("atpg") or {}).get("compression") or {}).get("lost")
+        det = (f"{len(chains)} internal chains behind {m} scan-in and {m} scan-out pin(s): {L} shifts per load, "
+               f"{flat} with the same pins and no codec ({flat / L:.1f}x)" if L else "no chains")
+        det += f"; codec {len(cmp_.get('added') or [])} cells"
+        det += f", X-masking through {cmp_['mask']}" if cmp_.get("mask") else ""
+        if lost is not None:
+            det += (f"; {lost} fault(s) lost to compression (testable without it, counted as missed)" if lost
+                    else "; no fault lost to compression")
+        items.append(("scan compression", "reported", det))
     st, det, r = _check(signoff, "sift_equiv")
     if r.get("pass"):
         det = f"{r.get('flops')} state elements, {r.get('method')}; clocks {', '.join(r.get('clocks') or [])}"
@@ -160,7 +175,8 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
         q = atpg.get("quaigh_patterns", atpg["patterns"])
         det = f"{cov['coverage_pct']} % ({cov['detected']} of {cov['faults']} faults), {q} patterns"
         if und and k == und:
-            det += f"; {und} undetected, proven untestable in the test view"
+            det += f"; {und} undetected, proven untestable in the test view" + (
+                " (with the codec)" if db_.get("compress") else "")
         elif und and k is not None and k < und:
             det += (f"; {und} undetected: {k} proven untestable (Quaigh's last progress line), {und - k} not shown "
                     "as proven")

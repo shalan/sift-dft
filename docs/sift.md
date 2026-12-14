@@ -8,7 +8,7 @@ from the code.
 
 Contents: [what you get](#what-you-get) · [install](#install) ·
 [add SiFT to a design](#add-sift-to-a-design) · [reaching the chains](#how-the-tester-reaches-the-chains) ·
-[chains](#chains) · [design rules](#design-rules-and-test-mode-fixes) ·
+[chains](#chains) · [compression](#scan-compression) · [design rules](#design-rules-and-test-mode-fixes) ·
 [test constraints](#test-constraints) · [boundary scan](#boundary-scan-and-the-tap) ·
 [chains through JTAG](#the-chains-through-jtag) · [OpenFrame](#an-openframe-chip) ·
 [signoff](#signoff-checks) · [outputs](#outputs) · [troubleshooting](#troubleshooting) ·
@@ -186,6 +186,66 @@ mixed-edge designs is approximate, and the report says so.
 flip-flops; so does `dont_touch` on the instance. A flop outside the chains must
 be held in clear or preset during test, or `sift_atpg` stops (see
 [limits](#limits)).
+
+## Scan compression
+
+Shift cycles, not patterns, set the test time, and the scan pins set how many
+chains you can have. Compression puts many short chains behind the same pins:
+
+```yaml
+extensions:
+  sift:
+    chains: {max: 2}                 # scan pins: 2 in, 2 out
+    compression: {chains: 20}        # internal chains behind them
+```
+
+`sift_stitch` stitches `compression.chains` internal chains and adds a codec
+between them and the `chains.max` scan pins:
+
+- **Broadcast.** Scan-in pin `k` feeds every chain `c` with `c mod chains.max = k`
+  (through a buffer `sift_cmp_bi_<c>`). Chains on one pin load the same bits.
+- **XOR compactor.** Scan-out pin `k` is the XOR of those chains' scan-outs
+  (a balanced tree of `sift_cmp_x_*` gates).
+- **X-masking** (`compression.x_mask: true`, off by default). Each chain gets
+  a mask bit that takes it out of its compactor. The bits shift in through
+  `pins.mask` (default `sift_mask_in`) with every load and are held while that
+  pattern's response unloads. Shifting them needs at least one shift per
+  chain, so the longest chain must be at least as long as the chain count.
+
+A load takes as many shifts as the longest internal chain, so a codec with
+`compression.chains` = 10 × `chains.max` shifts about ten times fewer cycles
+per pattern.
+
+**What ATPG sees.** The chains, the checks and the equivalence proof see the
+internal chains on ports of their own (`sift_cmp_si_<c>`, `sift_cmp_so_<c>`).
+ATPG runs on the test view with the codec folded in: one input per scan-in pin
+and shift, one output per scan-out pin and shift (the XOR of what the chains
+show). Its patterns are already the pin streams. The STIL and the testbench
+shift those streams through the pins, and `sift_replay` replays them on the
+routed netlist itself, codec included.
+
+**What it costs.** Chains on one pin cannot load independent values, and the
+XOR can hide two fault effects that cancel. SiFT proves each fault the
+compressed view leaves untestable again without the codec. A fault testable
+there counts as *missed*, not untestable, and the report's "scan compression"
+line gives the count. Buffers and inverters on the codec's shift paths (repair
+buffers between the scan pins and the codec, between the broadcast buffers and
+the chain heads, and inside the compactor) count as found by the chain test.
+
+**How far it goes.** On picorv32, 20 chains on 2 pins cut the test data 9.4×
+for 0.45 pp of test coverage, and 40 chains 12.4× for 1.70 pp (see Results).
+The data cut is smaller than the cut in shift cycles because the primary inputs
+and outputs, about 408 bits per pattern there, are not compressed. Broadcast
+scan-ins lose coverage quickly as more chains share a pin.
+
+**Why X-masking is off by default.** SiFT's test view has no unknown values:
+every flop is scanned or held in clear or preset, and macro outputs are blocked.
+So every mask bit SiFT writes is 0. Turn it on to keep a chain's unknowns out of
+the compactor on silicon, or to tell which chain is failing during diagnosis.
+
+**Not yet** with `access: jtag` or `both`, `at_speed.mode: occ`,
+`atpg.transition`, or `chains.test_time_ms`; `sift_prep` refuses these
+combinations.
 
 ## Design rules and test-mode fixes
 
@@ -699,6 +759,9 @@ nets cut into ports), so the TAP's side is checked by that replay.
 | `no clock period in the design's SDC` | Set `at_speed.period` (ns). |
 | `with at_speed.mode occ the clock trees start at the clock control's outputs` | Add the listed `sift_occ_<clock>` nets to the design's `clock_nets`. |
 | `at_speed.mode: occ works with access: direct or jtag, not both, for now` | Use `access: jtag` (the TAP's SCAN_AS) or `direct`. |
+| `compression.chains: N internal chains behind M scan pin(s) ... is no compression` | Set `compression.chains` above `chains.max`. |
+| `extensions.sift.compression works with access: direct ...` | Compression needs direct scan pins, stuck-at patterns only, and no test-time target for now. |
+| `compression.x_mask shifts one mask bit per chain with each load` | The mask register is as long as the chain count, so it must fit in one load: use fewer internal chains, or no `x_mask`. |
 | Quaigh not found | Build `sipath-sift-tools:0.1.0` (see [install](#install)), or put `quaigh` on `PATH` for native tools. |
 
 ## Limits
@@ -712,7 +775,9 @@ nets cut into ports), so the TAP's side is checked by that replay.
   `access: direct` or `jtag`, not `both`; clocks made
   by logic behind a test clock mux take the source clock's pulses, so their
   flops are tested at the source clock's period. No launch-on-shift, path-delay or
-  small-delay patterns, and no compression yet.
+  small-delay patterns.
+- **Compression:** broadcast scan-ins and an XOR compactor only (no
+  decompressor yet), with `access: direct` and stuck-at patterns.
 - **Fault classes:** "chain" is judged structurally (the net is on the shift
   path, or it drives clock or set/reset pins of chain flops); the chain test is
   not simulated fault by fault.
@@ -802,6 +867,22 @@ pass.
 On gcd8, holding `at_speed` at 0 or raising scan enable before the pulses
 makes all 20 replayed patterns fail, and a block whose gate never closes fails
 5 of the 12 pulse checks (6 pulses instead of 2) and 17 of 20 patterns.
+
+Scan compression (`chains.max: 2`, `compression.chains` 20 or 40) on
+picorv32, against the same design with 2 chains of 798 and no codec,
+2026-12-14; all three DFT PASSED, and the replay (200 patterns on Verilator, 64
+on Icarus) runs on the routed netlist with the codec:
+
+| picorv32 | codec | shifts per load | patterns | test coverage | lost to compression | data bits | less data | test time |
+|---|---|---|---|---|---|---|---|---|
+| 2 × 798, no codec | | 798 | 1,098 | 99.98 % | | 3,952,800 | | 87.81 ms |
+| 20 chains on 2 pins | 38 cells | 80 | 579 | 99.53 % | 232 faults | 421,512 | 9.4× | 4.70 ms |
+| 40 chains on 2 pins | 78 cells | 40 | 560 | 98.28 % | 861 faults | 318,080 | 12.4× | 2.30 ms |
+
+gcd8 with 4 chains on 1 pin and X-masking: 22 patterns, 95.87 % test
+coverage, replayed on Verilator and Icarus. With chain 0's mask bit set,
+breaking that chain (stuck at 0, then at 1) changes nothing at the scan-out
+pin; without the mask the break shows.
 
 picorv32's 350 tied faults are on `eoi`, an output that is constant 0 with
 interrupts off. Its 3 missed faults are testable, and SAT found an input for

@@ -93,7 +93,7 @@ def shift(db_: dict, inputs: list[str], outputs: list[str], design_sdc: str, per
             raise ValueError("no create_clock -period in the design SDC: set extensions.sift.timing.shift_period")
     unc = _UNCERTAINTY.search(design_sdc)
     holds = {p: v for p, v in (db_["constraints"].get("hold") or {}).items() if p not in clocks}
-    si, so = list(ports["si"]), list(ports["so"])
+    si, so = list(ports["si"]) + ([ports["mask"]] if ports.get("mask") else []), list(ports["so"])
     lines = [f"# SiFT shift mode: {ports['se']} = 1, shift clock period {period:g} ns"]
     names = []
     for c in clocks:
@@ -140,6 +140,7 @@ def capture(db_: dict, design_sdc: str, io_delay: float) -> str:
              + (f", {occ['at_speed']} = 1 (at speed, through the clock control)" if occ else ""),
              f"set_case_analysis 0 [get_ports {q(ports['se'])}]"]
     lines += [f"set_case_analysis {v} [get_ports {q(p)}]" for p, v in sorted(holds.items())]
-    lines.append(f"set_input_delay {d:g} -clock {ref['name']} {_ports(ports['si'])}")
+    lines.append(f"set_input_delay {d:g} -clock {ref['name']} "
+                 f"{_ports(list(ports['si']) + ([ports['mask']] if ports.get('mask') else []))}")
     lines.append(f"set_output_delay {d:g} -clock {ref['name']} {_ports(ports['so'])}")
     return "\n".join(lines) + "\n"

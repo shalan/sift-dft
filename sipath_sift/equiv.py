@@ -27,6 +27,7 @@ from sipath.liberty import parse_function, variables
 from .cut import build
 from .jtag import PREFIX as JTAG
 from .netgraph import LOCKUP, Graph
+from .compress import is_codec
 from .occ import is_occ
 
 SCRIPT = """read_liberty -ignore_miss_func {lib}
@@ -60,9 +61,10 @@ UNPROVEN = re.compile(r"Unproven \$equiv .*?: (\S+) (\S+)")
 
 def flops(g: Graph) -> list[str]:
     """Flip-flops and latches: the state elements both netlists are cut at (not SiFT's lockup latches, on the scan
-    path only, nor the TAP's flops, constant while trst_n holds it in reset)."""
+    path only, nor the TAP's flops, constant while trst_n holds it in reset, nor scan compression's mask registers,
+    whose outputs reach only the scan-out pins)."""
     return sorted(i.name for i in g.mod.instances if (c := g.lib.get(i.cell)) is not None and c.seq is not None
-                  and not i.name.startswith((LOCKUP, JTAG)) and not is_occ(i.name))
+                  and not i.name.startswith((LOCKUP, JTAG)) and not is_occ(i.name) and not is_codec(i.name))
 
 
 SPLIT_GATE = re.compile(r"splitgate_(.+)_\d+")  # OpenROAD's clone of a clock gate (CTS)

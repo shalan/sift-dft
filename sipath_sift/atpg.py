@@ -17,7 +17,7 @@ from sipath import registry
 from sipath.params import Param
 from sipath.tools.run import run_tool
 
-from . import access, config, db as sdb, faults, faults_tdf, testsdc
+from . import access, compress, config, db as sdb, faults, faults_tdf, testsdc
 from .quaigh import (COVERAGE, NETWORK, TOOLS_IMAGE, YOSYS, atpg as run_atpg,  # noqa: F401
                      blif_ports, read_patterns, tools_image)
 from .netgraph import Graph
@@ -100,9 +100,12 @@ def sift_atpg(ctx):
     holds[db_["ports"]["se"]] = 0
     for clk in db_["constraints"].get("clocks") or []:
         holds.setdefault(clk, 0)
+    codec = None
+    if db_.get("compress"):  # the codec folded into the test view: ATPG gives the scan pins' bits
+        codec = {"chains": db_["chains"], "pins": db_["compress"]["chain_pins"], "m": len(db_["ports"]["si"])}
     cmap, blif, tv, log, t_atpg = run_atpg(ctx, g, order, holds, db_["constraints"].get("mask_outputs") or [],
                                            db_["constraints"].get("clocks") or [], liberty_files(ctx)[0],
-                                           int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"))
+                                           int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"), codec=codec)
     ins, outs = blif_ports(blif)
     resp = ctx.path("quaigh.responses")
     image = tools_image(ctx)
@@ -126,7 +129,10 @@ def sift_atpg(ctx):
         fr = faults.grade(ctx, lib, g, order, cmap.held, db_["ports"]["se"], cmap.masked, ins, pats,
                           clocks=db_["constraints"].get("clocks") or [], image=image,
                           conflicts=int(s["atpg"].get("sat_conflicts") or 100000),
-                          compaction=bool(s["atpg"].get("compact", True)))
+                          compaction=bool(s["atpg"].get("compact", True)),
+                          pin_side=compress.pin_side(g, list(db_["ports"]["si"]) + ([db_["ports"]["mask"]]
+                                                     if db_["ports"].get("mask") else []), db_["ports"]["so"])
+                          if codec else ())
         fr["seconds"] = round(time.time() - t0, 1)
         keep = fr.pop("keep", None)
         if keep is not None:
@@ -134,13 +140,18 @@ def sift_atpg(ctx):
             pats, resps = [pats[j] for j in keep], [resps[j] for j in keep]
     tdf = transition(ctx, s, lib, g, order, cmap, db_, ins, outs, image) if s["atpg"].get("transition") else None
     result = {"engine": "quaigh", "inputs": ins, "outputs": outs, "map": cmap.to_json(),
-              "patterns": pats, "responses": resps}
+              "patterns": pats, "responses": resps,
+              **({"compress": {"m": codec["m"], "chain_pins": codec["pins"]}} if codec else {})}
     ppath = ctx.path("patterns.json")
     with open(ppath, "w") as fh:
         json.dump(result, fh)
     db_["atpg"] = {"engine": "quaigh", "patterns": len(pats), "quaigh_patterns": int(kept), "file": ppath,
                    "coverage": coverage, "seconds": round(t_atpg, 1),
                    "trailing": len(cmap.trailing) if len(cmap.trailing) < len(order) else 0}
+    if codec:
+        db_["atpg"]["compression"] = {"chains": len(db_["chains"]), "scan_pins": codec["m"],
+                                      "shift_length": max(ch["length"] for ch in db_["chains"]),
+                                      **({"lost": fr["compression_lost"]} if fr and "compression_lost" in fr else {})}
     if fr:
         db_["atpg"]["faults"] = fr
         cl = fr["classes"]

@@ -22,6 +22,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `atpg` | object |  | test pattern generation |
 | `at_speed` | object |  | at-speed (transition) test |
 | `replay` | object |  | pattern replay on the gate-level netlist |
+| `compression` | object |  | scan compression: broadcast scan-ins, XOR compactor |
 | `timing` | object |  | test-mode timing (sift_timing) |
 | `boundary_scan` | object |  | IEEE 1149.1 boundary scan |
 | `tap` | object |  | the JTAG TAP that comes with boundary scan |
@@ -47,6 +48,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `at_speed` | str | sift_at_speed | at_speed.mode occ: the port that selects the on-chip launch and capture pulses (1) or the slow clock (0) for capture; default sift_at_speed (access: jtag: an internal net, on under SCAN_AS) |
 | `si` | str | scan_in_{} | scan-in port pattern, {} = chain number; default scan_in_{} |
 | `so` | str | scan_out_{} | scan-out port pattern, {} = chain number; default scan_out_{} |
+| `mask` | str | sift_mask_in | compression.x_mask: the input port that shifts in each pattern's chain mask; default sift_mask_in |
 
 ### extensions.sift.constraints
 
@@ -89,6 +91,13 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `icarus_sample` | int | 64 | with verilator: patterns also replayed on Icarus with the PDK's models; default 64 |
 | `period` | number | 100 | tester cycle of the STIL and the testbench (ns); default 100 |
 | `jtag_sample` | int | 8 | with the chains through JTAG: patterns replayed through the TAP (0: all); default 8 |
+
+### extensions.sift.compression
+
+| key | type | default | description |
+|---|---|---|---|
+| `chains` | int | – | internal scan chains behind the chains.max scan-in and scan-out pins: chain c is fed by scan-in pin c mod chains.max (broadcast) and XORed into scan-out pin c mod chains.max (compactor); 0 or unset: no compression |
+| `x_mask` | bool | false | a mask bit per internal chain, loaded with each pattern through pins.mask, that takes the chain out of its compactor while the response is unloaded (for unknown values; SiFT's patterns have none, so every mask bit is 0); default false |
 
 ### extensions.sift.timing
 

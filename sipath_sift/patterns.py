@@ -48,6 +48,19 @@ class Model:
     fast_period: float | None = None  # ns
     kind: str = "stuck-at"
     settle: int = 0  # on-chip clock control: periods F of the free-running functional clock per capture
+    scan_in: list | None = None  # scan compression: the scan-in pins (and the mask pin), one load string each
+    scan_out: list | None = None  # scan compression: the scan-out pins, one unload string each
+    compressed: dict | None = None  # scan compression: {"chains", "pins", "mask"}
+
+    @property
+    def si_pins(self) -> list[str]:
+        """The pins a load shifts in, in the order of each pattern's ``load`` strings."""
+        return self.scan_in if self.scan_in is not None else [ch["si"] for ch in self.chains]
+
+    @property
+    def so_pins(self) -> list[str]:
+        """The pins an unload shifts out, in the order of each pattern's ``unload`` strings."""
+        return self.scan_out if self.scan_out is not None else [ch["so"] for ch in self.chains]
 
     @property
     def fast(self) -> list[str]:
@@ -79,8 +92,14 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
     ff_k = {inst: k for k, inst in enumerate(m["ff"])}
     clocks = set(db_["constraints"].get("clocks") or [])
     se = db_["ports"]["se"]
-    si_used = {ch["si"] for ch in chains}
-    so_used = {ch["so"] for ch in chains}
+    cmp_ = db_.get("compress")
+    if cmp_:  # the codec's scan pins: ``g`` is the netlist itself, codec included
+        mask = cmp_.get("mask")
+        si_pins = list(db_["ports"]["si"]) + ([mask] if mask else [])
+        so_pins = list(db_["ports"]["so"])
+    else:
+        si_pins, so_pins = [ch["si"] for ch in chains], [ch["so"] for ch in chains]
+    si_used, so_used = set(si_pins), set(so_pins)
     pi_k = {b: k for k, b in enumerate(m["pi"])}
     po_k = {b: k for k, b in enumerate(m["po"])}
     held = dict(m.get("held") or {})
@@ -114,6 +133,13 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
                 raise ValueError(f"inout port {b}: not supported")
     L = max(ch["length"] for ch in chains)
     mod = Model(g.mod.name, float(period), inputs, outputs, chains, L)
+    if cmp_:
+        have = {n for n, _, _ in inputs} | {n for n, _ in outputs}
+        gone = [x for x in si_pins + so_pins if x not in have]
+        if gone:
+            raise ValueError(f"scan compression: the netlist has no scan pins {gone[:4]}")
+        mod.scan_in, mod.scan_out = si_pins, so_pins
+        mod.compressed = {"chains": len(chains), "pins": len(so_pins), "mask": cmp_.get("mask")}
     if tdf:
         mod.pulses, mod.fast_period, mod.kind = 2, float(pat["period_ns"]), "transition"
         if occ:
@@ -130,6 +156,16 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
         par_in.append(pin)
         par_out.append([total ^ pin[j] for j in range(ch["length"])])
     pis, pos = mod.pi, mod.po
+    if cmp_:
+        from . import compress
+        cp = pat["compress"]
+        st = compress.streams(chains, cp["chain_pins"], int(cp["m"]), ins, outs, pat["patterns"], pat["responses"])
+        for bits, resp, x in zip(pat["patterns"], pat["responses"], st):
+            pi = "".join(bits[pos_in[f"sift_pi_{pi_k[b]}"]] for b in pis)
+            po = "".join(resp[pos_out[f"sift_po_{po_k[b]}"]] if b in po_k else "X" for b in pos)
+            load = x["load"] + ([compress.mask_stream(L)] if cmp_.get("mask") else [])
+            mod.patterns.append({"load": load, "pi": pi, "po": po, "unload": x["unload"]})
+        return mod
     for bits, resp in zip(pat["patterns"], pat["responses"]):
         loads, unloads = [], []
         for c, ch in enumerate(chains):
@@ -163,8 +199,7 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
     t = lambda f: f"'{P * f:g}ns'"  # noqa: E731
     ins = [n for n, _, _ in mod.inputs]
     outs = [n for n, _ in mod.outputs]
-    si = [ch["si"] for ch in mod.chains]
-    so = [ch["so"] for ch in mod.chains]
+    si, so = mod.si_pins, mod.so_pins
     clocks = mod.clocks
     fast = mod.fast
     data_in = [n for n in ins if n not in clocks and n not in fast]
@@ -176,6 +211,12 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
           '  Source "SiFT (sipath_sift)";',
           f'  History {{ Ann {{* {len(mod.patterns)} patterns, {len(mod.chains)} chain(s), longest {mod.L} *}} }}',
           "}", "", "Signals {"]
+    if mod.compressed:  # the chains are behind a codec: STIL's scan chains (pin to pin) do not describe them
+        L[-4] = (f'  History {{ Ann {{* {len(mod.patterns)} patterns; scan compression: {len(mod.chains)} internal '
+                 f'chains (longest {mod.L}) behind {len(so)} scan-in and {len(so)} scan-out pins, scan-in pin k '
+                 f'broadcast to chains c = k mod {len(so)}, scan-out pin k the XOR of their scan-outs; each Shift '
+                 'loads and unloads one bit per pin' + (f'; {si[-1]} shifts in one mask bit per chain (0: the chain '
+                 'in its compactor)' if mod.compressed.get("mask") else '') + ' *} }')
     for n, r, _ in mod.inputs:
         L.append(f"  {_q(n)} In" + (" { ScanIn; }" if r == "si" else ";"))
     for n, r in mod.outputs:
@@ -189,9 +230,9 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
         L.append(f"  \"_pi\" = {_group(pis)};")
     if pos:
         L.append(f"  \"_po\" = {_group(pos)};")
-    L += [f"  \"_si\" = {_group(si)} {{ ScanIn; }}", f"  \"_so\" = {_group(so)} {{ ScanOut; }}", "}", "",
-          "ScanStructures {"]
-    for k, ch in enumerate(mod.chains):
+    L += [f"  \"_si\" = {_group(si)} {{ ScanIn; }}", f"  \"_so\" = {_group(so)} {{ ScanOut; }}", "}", ""]
+    L += [] if mod.compressed else ["ScanStructures {"]
+    for k, ch in enumerate([] if mod.compressed else mod.chains):
         cells = []
         for j, c in enumerate(ch["cells"]):
             if j in ch["inverted"]:
@@ -205,7 +246,8 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
             L.append(("    ScanCells " if a == 0 else "      ") + " ".join(cells[a:a + 8])
                      + (";" if a + 8 >= len(cells) else ""))
         L.append("  }")
-    L += ["}", "", "Timing {", '  WaveformTable "_wft" {', f"    Period {t(1)};", "    Waveforms {",
+    L += [] if mod.compressed else ["}", ""]
+    L += ["Timing {", '  WaveformTable "_wft" {', f"    Period {t(1)};", "    Waveforms {",
           f'      "_in" {{ 01 {{ {t(0)} D/U; }} }}', f'      "_out" {{ LHX {{ {t(0)} X; {t(0.4)} L/H/X; {t(0.5)} X; }} }}']
     if clocks:
         L.append(f'      "_clk" {{ 0P {{ {t(0)} D; {t(0.5)} D/U; {t(0.9)} D; }} }}')
@@ -265,6 +307,8 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
         calls = []
         if pt is not None:
             calls.append(scan(si, pt["load"], False))
+        elif mod.compressed:  # zeros: the last unload's expected values count on them (the chains pass them out)
+            calls.append(scan(si, ["0" * mod.L] * len(si), False))
         if prev is not None:
             calls.append(scan(so, prev["unload"], True))
         label = f'  "pattern {p}": ' if pt is not None else '  "unload": '
@@ -287,13 +331,11 @@ def mem_files(mod: Model) -> dict[str, str]:
 
     def care(s):
         return "".join("0" if ch == "X" else "1" for ch in s)
-    nc = len(mod.chains)
     f = {"load": [], "unload": [], "ucare": [], "pi": [], "po": [], "pocare": []}
     for pt in mod.patterns:
-        for c in range(nc):
-            f["load"].append(val(pt["load"][c]))
-            f["unload"].append(val(pt["unload"][c]))
-            f["ucare"].append(care(pt["unload"][c]))
+        f["load"] += [val(s) for s in pt["load"]]
+        f["unload"] += [val(s) for s in pt["unload"]]
+        f["ucare"] += [care(s) for s in pt["unload"]]
         f["pi"].append(pt["pi"] or "0")
         f["po"].append(val(pt["po"]) or "0")
         f["pocare"].append(care(pt["po"]) or "0")
@@ -313,11 +355,13 @@ def testbench(mod: Model, g) -> str:
     all from sift_start). Prints SIFT_FAIL lines and one SIFT_RESULT line."""
     P = mod.period
     nc, L, n = len(mod.chains), mod.L, len(mod.patterns)
+    nsi, nso = len(mod.si_pins), len(mod.so_pins)
     pis, pos = mod.pi, mod.po
     npi, npo = max(len(pis), 1), max(len(pos), 1)
     t4, t1 = f"{P * 0.4:g}", f"{P * 0.1:g}"
     out = ["`timescale 1ns/1ps", "`default_nettype wire",
-           f"// SiFT pattern testbench for {mod.top}: {n} patterns, {nc} chain(s), {L} shifts per load.",
+           f"// SiFT pattern testbench for {mod.top}: {n} patterns, {nc} chain(s), {L} shifts per load."
+           + (f" Scan compression: {nsi} scan-in and {nso} scan-out pins." if mod.compressed else ""),
            f"// Each cycle ({P:g} ns): inputs at 0, outputs strobed at {P * 0.4:g} ns, clocks high from "
            f"{P * 0.5:g} to {P * 0.9:g} ns.",
            *([f"// {mod.kind}: capture is a cycle without a pulse, then launch and capture pulses {mod.fast_period:g} ns "
@@ -331,11 +375,11 @@ def testbench(mod: Model, g) -> str:
     for port in g.mod.ports:
         rng = f" [{port.lsb + port.width - 1}:{port.lsb}]" if port.width else ""
         out.append(f"  wire{rng} {_ref(port.name) if not port.width else port.name};")
-    out += ["  reg sift_clk_r = 0, sift_fast_r = 0, sift_se_r = 1, sift_setup_r = 1;", f"  reg [{nc - 1}:0] sift_si_r = 0;", f"  reg [{npi - 1}:0] sift_piv = 0;",
-            f"  reg [{L - 1}:0] sift_load_mem [0:{n * nc - 1}];", f"  reg [{L - 1}:0] sift_unload_mem [0:{n * nc - 1}];",
-            f"  reg [{L - 1}:0] sift_ucare_mem [0:{n * nc - 1}];", f"  reg [{npi - 1}:0] sift_pi_mem [0:{n - 1}];",
+    out += ["  reg sift_clk_r = 0, sift_fast_r = 0, sift_se_r = 1, sift_setup_r = 1;", f"  reg [{nsi - 1}:0] sift_si_r = 0;", f"  reg [{npi - 1}:0] sift_piv = 0;",
+            f"  reg [{L - 1}:0] sift_load_mem [0:{n * nsi - 1}];", f"  reg [{L - 1}:0] sift_unload_mem [0:{n * nso - 1}];",
+            f"  reg [{L - 1}:0] sift_ucare_mem [0:{n * nso - 1}];", f"  reg [{npi - 1}:0] sift_pi_mem [0:{n - 1}];",
             f"  reg [{npo - 1}:0] sift_po_mem [0:{n - 1}];", f"  reg [{npo - 1}:0] sift_pocare_mem [0:{n - 1}];"]
-    sis = [ch["si"] for ch in mod.chains]
+    sis = mod.si_pins
     for b, role, v in mod.inputs:
         if role == "clock":
             out.append(f"  assign {_ref(b)} = sift_clk_r;")
@@ -350,8 +394,8 @@ def testbench(mod: Model, g) -> str:
         else:  # held: the opposite value during the setup cycle
             out.append(f"  assign {_ref(b)} = sift_setup_r ? 1'b{1 - int(v)} : 1'b{v};")
     sift_pov = ", ".join(_ref(b) for b in pos) if pos else "1'b0"
-    sift_sov = ", ".join(_ref(ch["so"]) for ch in reversed(mod.chains))
-    out += [f"  wire [{npo - 1}:0] sift_pov = {{{sift_pov}}};", f"  wire [{nc - 1}:0] sift_sov = {{{sift_sov}}};"]
+    sift_sov = ", ".join(_ref(x) for x in reversed(mod.so_pins))
+    out += [f"  wire [{npo - 1}:0] sift_pov = {{{sift_pov}}};", f"  wire [{nso - 1}:0] sift_sov = {{{sift_sov}}};"]
     conns = ", ".join(f".{_ref(pt.name) if not pt.width else pt.name}({_ref(pt.name) if not pt.width else pt.name})"
                       for pt in g.mod.ports)
     out.append(f"  {_ref(mod.top)} sift_dut ({conns});")
@@ -379,13 +423,15 @@ def testbench(mod: Model, g) -> str:
       // load_unload: load pattern sift_p, unload the response of pattern sift_p-1
       sift_se_r = 1; sift_piv = 0;
       for (sift_t = 0; sift_t < {L}; sift_t = sift_t + 1) begin
-        for (sift_c = 0; sift_c < {nc}; sift_c = sift_c + 1)
-          sift_si_r[sift_c] = (sift_p < sift_last) ? sift_load_mem[sift_p*{nc}+sift_c][{L - 1}-sift_t] : 1'b0;
+        for (sift_c = 0; sift_c < {nsi}; sift_c = sift_c + 1)
+          // the next pattern's load even after a run's last one (a run from +start=/+np= stops before the file
+          // does): a chain shorter than the longest unloads the next load's first bits (scan compression)
+          sift_si_r[sift_c] = (sift_p < {n}) ? sift_load_mem[sift_p*{nsi}+sift_c][{L - 1}-sift_t] : 1'b0;
         #({t4});
-        if (sift_p > sift_start) for (sift_c = 0; sift_c < {nc}; sift_c = sift_c + 1)
-          if (sift_ucare_mem[(sift_p-1)*{nc}+sift_c][{L - 1}-sift_t] && sift_sov[sift_c] !== sift_unload_mem[(sift_p-1)*{nc}+sift_c][{L - 1}-sift_t]) begin
+        if (sift_p > sift_start) for (sift_c = 0; sift_c < {nso}; sift_c = sift_c + 1)
+          if (sift_ucare_mem[(sift_p-1)*{nso}+sift_c][{L - 1}-sift_t] && sift_sov[sift_c] !== sift_unload_mem[(sift_p-1)*{nso}+sift_c][{L - 1}-sift_t]) begin
             if (sift_bad < 4) $display("SIFT_FAIL pattern=%0d chain=%0d shift=%0d got=%b want=%b", sift_p-1, sift_c, sift_t, sift_sov[sift_c],
-                                  sift_unload_mem[(sift_p-1)*{nc}+sift_c][{L - 1}-sift_t]);
+                                  sift_unload_mem[(sift_p-1)*{nso}+sift_c][{L - 1}-sift_t]);
             sift_bad = sift_bad + 1; sift_mism = sift_mism + 1;
           end
         sift_cycle_clock;

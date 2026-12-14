@@ -17,6 +17,8 @@ PINS = {
                   "slow clock (0) for capture; default sift_at_speed (access: jtag: an internal net, on under SCAN_AS)"),
     "si": F("str", "scan-in port pattern, {} = chain number; default scan_in_{}"),
     "so": F("str", "scan-out port pattern, {} = chain number; default scan_out_{}"),
+    "mask": F("str", "compression.x_mask: the input port that shifts in each pattern's chain mask; default "
+              "sift_mask_in"),
 }
 CHAINS = {
     "max": F("int", "most scan chains (ports are made for this many); default 1"),
@@ -70,6 +72,14 @@ REPLAY = {
     "period": F("number", "tester cycle of the STIL and the testbench (ns); default 100"),
     "jtag_sample": F("int", "with the chains through JTAG: patterns replayed through the TAP (0: all); default 8"),
 }
+COMPRESSION = {
+    "chains": F("int", "internal scan chains behind the chains.max scan-in and scan-out pins: chain c is fed by "
+                "scan-in pin c mod chains.max (broadcast) and XORed into scan-out pin c mod chains.max (compactor); "
+                "0 or unset: no compression"),
+    "x_mask": F("bool", "a mask bit per internal chain, loaded with each pattern through pins.mask, that takes the "
+                "chain out of its compactor while the response is unloaded (for unknown values; SiFT's patterns "
+                "have none, so every mask bit is 0); default false"),
+}
 TIMING = {
     "shift_period": F("number", "scan shift clock period (ns); default the design's longest clock period"),
     "io_delay": F("number", "scan-in input and scan-out output delay, a fraction of the period; default 0.2"),
@@ -107,6 +117,7 @@ FIELDS = {
     "atpg": F("object", "test pattern generation", fields=ATPG),
     "at_speed": F("object", "at-speed (transition) test", fields=AT_SPEED),
     "replay": F("object", "pattern replay on the gate-level netlist", fields=REPLAY),
+    "compression": F("object", "scan compression: broadcast scan-ins, XOR compactor", fields=COMPRESSION),
     "timing": F("object", "test-mode timing (sift_timing)", fields=TIMING),
     "boundary_scan": F("object", "IEEE 1149.1 boundary scan", fields=BOUNDARY),
     "tap": F("object", "the JTAG TAP that comes with boundary scan", fields=TAP),
@@ -118,7 +129,7 @@ DEFAULTS = {
     "chains": {"max": 1, "max_length": None, "clock_mixing": "no_mix", "rebalance": True, "test_time_ms": None},
     "exclude": [],
     "pins": {"se": "scan_en", "tm": "test_mode", "si": "scan_in_{}", "so": "scan_out_{}", "test_clock": None,
-             "shift_clock": "sift_shift_clk", "at_speed": "sift_at_speed"},
+             "shift_clock": "sift_shift_clk", "at_speed": "sift_at_speed", "mask": "sift_mask_in"},
     "fix": True,
     "constraints": {"hold": {}, "mask_outputs": []},
     "atpg": {"min_coverage": None, "timeout": None, "estimate": False, "faults": True, "sat_conflicts": 100000,
@@ -126,6 +137,7 @@ DEFAULTS = {
              "transition_sat_conflicts": 10000, "jobs": None},
     "at_speed": {"mode": "external", "period": None, "domains": None},
     "replay": {"sample": 0, "jobs": None, "simulator": "verilator", "icarus_sample": 64, "period": 100, "jtag_sample": 8},
+    "compression": {"chains": None, "x_mask": False},
     "timing": {"shift_period": None, "io_delay": 0.2, "modes": ["shift", "capture"]},
     "boundary_scan": {"enable": False, "exclude": [], "include": None},
     "tap": {"pins": {**{k: k for k in ("tck", "tms", "tdi", "tdo", "trst_n")}, "tdo_oeb": None}, "idcode": "0x00000001",
@@ -164,6 +176,18 @@ def settings(design) -> dict:
             raise ValueError(f"extensions.sift.constraints.hold.{k}: {v!r}, expected 0 or 1")
     if s["at_speed"]["mode"] == "occ" and s["access"] == "both":
         raise ValueError("extensions.sift.at_speed.mode: occ works with access: direct or jtag, not both, for now")
+    n_in = int(s["compression"]["chains"] or 0)
+    if n_in:
+        ports = int(s["chains"]["max"] or 1)
+        if n_in <= ports:
+            raise ValueError(f"extensions.sift.compression.chains: {n_in} internal chains behind {ports} scan pin(s) "
+                             "(chains.max) is no compression: use more chains than pins")
+        why = [w for w, bad in (("access: direct", s["access"] != "direct"),
+                                ("at_speed.mode: external", s["at_speed"]["mode"] != "external"),
+                                ("no atpg.transition", bool(s["atpg"]["transition"])),
+                                ("no chains.test_time_ms", bool(s["chains"]["test_time_ms"]))) if bad]
+        if why:
+            raise ValueError(f"extensions.sift.compression works with {', '.join(why)} for now")
     bad = [m for m in s["timing"]["modes"] or [] if m not in ("shift", "capture")]
     if bad:
         raise ValueError(f"extensions.sift.timing.modes: {bad}; known: shift, capture")

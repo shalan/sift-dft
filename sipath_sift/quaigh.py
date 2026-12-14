@@ -77,14 +77,21 @@ write_blif {blif}
 
 
 def atpg(ctx, g, order: list[str], holds: dict, masks: list[str], clocks: list[str], std: str, seed: int = 1,
-         timeout=None, names: dict | None = None):
+         timeout=None, names: dict | None = None, codec: dict | None = None):
     """The test view of ``g`` (scan flops ``order``), its BLIF and Quaigh's patterns:
     (cmap, blif, patterns file, Quaigh's log text, ATPG seconds). ``names``: file names under ctx.path (cut, blif,
-    ys, yosys_log, yosys_out, patterns, log)."""
+    ys, yosys_log, yosys_out, patterns, log). ``codec``: scan compression, {"chains": traced chains, "pins": each
+    chain's scan pin, "m": scan pins}: the test view with the codec folded in (sipath_sift.compress.view); the
+    view without it is kept as ``<cut>.full.v`` (fault grading's second opinion on untestable faults)."""
     n = {"cut": "sift_cut.v", "blif": "sift_cut.blif", "ys": "sift_cut.ys", "yosys_log": "sift_cut.yosys.log",
          "yosys_out": "sift_cut.yosys.out", "patterns": "quaigh.patterns", "log": "quaigh_atpg.log", **(names or {})}
     text, cmap = build(g, order, holds, masks, edges=True, clocks=clocks)
     cut_v, blif, ys = ctx.path(n["cut"]), ctx.path(n["blif"]), ctx.path(n["ys"])
+    if codec:
+        from . import compress
+        with open(cut_v[:-2] + ".full.v", "w") as fh:
+            fh.write(text)
+        text, _ = compress.view(text, codec["chains"], cmap.ff, codec["pins"], codec["m"])
     with open(cut_v, "w") as fh:
         fh.write(text)
     with open(ys, "w") as fh:

@@ -1506,6 +1506,170 @@ class Scores(unittest.TestCase):
         self.assertEqual(f({"sift_chain_max_length": 9, "sift_patterns": 5, "sift_patterns_estimate": 50}), -50)
 
 
+class Compression(unittest.TestCase):
+    """Scan compression: the folded test view and the pin streams against a cycle-by-cycle model of the codec."""
+    # 9 flops in 4 chains on 2 pins; uneven lengths, inverting links (into a cell and into the scan-out)
+    CHAINS = [{"si": "sift_cmp_si_0", "so": "sift_cmp_so_0", "cells": ["f0", "f1", "f2"], "length": 3,
+               "inverted": [1]},
+              {"si": "sift_cmp_si_1", "so": "sift_cmp_so_1", "cells": ["f3", "f4"], "length": 2, "inverted": [2]},
+              {"si": "sift_cmp_si_2", "so": "sift_cmp_so_2", "cells": ["f5", "f6", "f7"], "length": 3,
+               "inverted": []},
+              {"si": "sift_cmp_si_3", "so": "sift_cmp_so_3", "cells": ["f8"], "length": 1, "inverted": [0, 1]}]
+    PINS = [0, 1, 0, 1]
+    FF = ["f%d" % k for k in range(9)]
+
+    def cut(self):
+        ports = ["sift_pi_0"] + [f"sift_ppi_{k}" for k in range(9)] + [f"sift_ppo_{k}" for k in range(9)]
+        lines = [f"module sift_cut ({', '.join(ports)});", "  input sift_pi_0;"]
+        lines += [f"  input sift_ppi_{k};" for k in range(9)] + [f"  output sift_ppo_{k};" for k in range(9)]
+        for k in range(9):  # next state: some logic of the neighbours and the primary input
+            a, b = (k + 1) % 9, (k + 4) % 9
+            lines.append(f"  assign sift_ppo_{k} = (sift_ppi_{a} & ~sift_ppi_{b}) ^ sift_pi_0;")
+        return "\n".join(lines) + "\nendmodule\n"
+
+    def test_view_and_streams_match_the_hardware(self):
+        self._hardware(self.PINS, 2)
+
+    def test_one_pin_compactor_is_a_tree_of_two_input_xors(self):
+        text = self._hardware([0, 0, 0, 0], 1)  # 4 chains on one pin: XORs of 4 and 3 chain bits
+        xors = [ln.strip() for ln in text.splitlines() if ln.strip().startswith(("assign sift_cx_", "assign sift_co_"))]
+        self.assertTrue(any(ln.startswith("assign sift_cx_") for ln in xors))
+        self.assertTrue(all(ln.count("^") <= 1 for ln in xors), xors)
+
+    def _hardware(self, pins, m):
+        import random
+        from sipath_sift import compress
+        full = self.cut()
+        text, meta = compress.view(full, self.CHAINS, self.FF, pins, m)
+        self.assertEqual(meta["L"], 3)
+        self.assertEqual(len(meta["inputs"]), 3 * m)  # pins x 3 shifts
+        c = faults.Circuit(text, None)
+        cf = faults.Circuit(full, None)
+        self.assertTrue(all(x.startswith(("sift_ci_", "sift_pi_")) for x in c.inputs))
+        self.assertTrue(all(x.startswith("sift_co_") for x in c.outputs))
+        ins, outs = c.inputs, c.outputs
+        rnd = random.Random(7)
+        pats = ["".join(rnd.choice("01") for _ in ins) for _ in range(12)]
+        good = c.simulate(faults._bits(ins, pats), len(pats))
+        resps = ["".join(str(good[c.nets[o]] >> j & 1) for o in outs) for j in range(len(pats))]
+        st = compress.streams(self.CHAINS, pins, m, ins, outs, pats, resps)
+        # the hardware: shift (scan-in through each link, scan-out through the last), capture with the full view
+        state = [[0] * ch["length"] for ch in self.CHAINS]
+        k_of = {f: k for k, f in enumerate(self.FF)}
+        for p in range(len(pats) + 1):
+            for t in range(3):
+                if p:  # unload of pattern p-1 while pattern p loads
+                    for pin in range(m):
+                        v = 0
+                        for ch, s, q in zip(self.CHAINS, state, pins):
+                            if q == pin:
+                                v ^= s[-1] ^ (ch["length"] in ch["inverted"])
+                        self.assertEqual(str(v), st[p - 1]["unload"][pin][t], f"pattern {p - 1} pin {pin} shift {t}")
+                bits = st[p]["load"] if p < len(pats) else ["000"] * m
+                for ch, s, q in zip(self.CHAINS, state, pins):
+                    inv = set(ch["inverted"])
+                    s[:] = [int(bits[q][t]) ^ (0 in inv)] + [s[j - 1] ^ (j in inv) for j in range(1, len(s))]
+            if p < len(pats):  # capture
+                pi = int(pats[p][ins.index("sift_pi_0")])
+                vals = {"sift_pi_0": pi << 0}
+                for ch, s in zip(self.CHAINS, state):
+                    for j, f in enumerate(ch["cells"]):
+                        vals[f"sift_ppi_{k_of[f]}"] = s[j]
+                g = cf.simulate(vals, 1)
+                for ch, s in zip(self.CHAINS, state):
+                    s[:] = [g[cf.nets[f"sift_ppo_{k_of[f]}"]] & 1 for f in ch["cells"]]
+        return text
+
+    def test_faults_seen_through_the_compactor(self):
+        from sipath_sift import compress
+        text, _ = compress.view(self.cut(), self.CHAINS, self.FF, self.PINS, 2)
+        c = faults.Circuit(text, None)
+        self.assertEqual(c.sites(), [])  # assigns only: no cell pins; the XORs are not fault sites either
+        self.assertEqual(len(c.inputs), 7)
+
+    CODEC = """
+module top (clk, rst_n, a, y, scan_en, scan_in_0, scan_out_0);
+  input clk; input rst_n; input a; output y; input scan_en; input scan_in_0; output scan_out_0;
+  wire si_b, h0, h1, q1, q2, q2b, d1, x0;
+  BUF rb (.A(scan_in_0), .X(si_b));
+  BUF sift_cmp_bi_0 (.A(si_b), .X(h0));
+  AND2 g1 (.A(a), .B(q2), .X(d1));
+  BUF hb (.A(h0), .X(h1));
+  SDFR f1 (.CLK(clk), .D(d1), .SCD(h1), .SCE(scan_en), .RESET_B(rst_n), .Q(q1));
+  SDFR f2 (.CLK(clk), .D(q1), .SCD(q1), .SCE(scan_en), .RESET_B(rst_n), .Q(q2));
+  BUF tb (.A(q2), .X(q2b));
+  BUF sift_cmp_bo_0 (.A(q2b), .X(x0));
+  BUF rw (.A(x0), .X(scan_out_0));
+  BUF by (.A(q2), .X(y));
+endmodule
+"""
+
+    def test_codec_view(self):
+        from sipath_sift import access, compress
+        L = lib()
+        g = Graph(parse_verilog(self.CODEC, "top"), L)
+        self.assertEqual(compress.pin_side(g, ["scan_in_0"], ["scan_out_0"]), {"rb", "rw", "hb", "tb"})
+        db_ = {"ports": {"se": "scan_en", "si": ["scan_in_0"], "so": ["scan_out_0"]},
+               "compress": {"si": ["sift_cmp_si_0"], "so": ["sift_cmp_so_0"],
+                            "pins": {"sift_cmp_si_0": [["f1", "SCD"]], "sift_cmp_so_0": ["f2", "Q"]}}}
+        v = Graph(access.cut(parse_verilog(self.CODEC, "top"), L, *[x for x in access.port_nets(db_)]), L)
+        r = trace_chain(v, "sift_cmp_si_0", {"sift_cmp_so_0"})
+        self.assertIsNone(r["error"])
+        self.assertEqual(r["cells"], ["f1", "f2"])
+        self.assertEqual(access.port_nets(db_, codec=False), ([], [], {}, {}))  # timing: the netlist itself
+        text, cmap = cut.build(v, ["f1", "f2"], {"scan_en": 0, "rst_n": 1, "clk": 0}, [])
+        self.assertIn("assign x0 = 1'b0;", text)  # the compactor is zeroed: only the chain ports observe
+
+    def test_settings(self):
+        d = types.SimpleNamespace(extensions={"sift": {"chains": {"max": 2}, "compression": {"chains": 20}}})
+        self.assertEqual(config.settings(d)["compression"]["chains"], 20)
+        for bad in ({"compression": {"chains": 2}, "chains": {"max": 2}},
+                    {"compression": {"chains": 8}, "access": "jtag", "boundary_scan": {"enable": True}},
+                    {"compression": {"chains": 8}, "atpg": {"transition": True}},
+                    {"compression": {"chains": 8}, "at_speed": {"mode": "occ"}}):
+            with self.assertRaises(ValueError):
+                config.settings(types.SimpleNamespace(extensions={"sift": bad}))
+
+    def test_model_and_writers(self):
+        from sipath_sift import compress
+        full = self.cut()
+        text, meta = compress.view(full, self.CHAINS, self.FF, self.PINS, 2)
+        c = faults.Circuit(text, None)
+        ins, outs = c.inputs, c.outputs
+        pats = ["0" * len(ins), "1" * len(ins)]
+        good = c.simulate(faults._bits(ins, pats), 2)
+        resps = ["".join(str(good[c.nets[o]] >> j & 1) for o in outs) for j in range(2)]
+        mod = parse_verilog("module top (clk, scan_en, scan_in_0, scan_in_1, sift_mask_in, a, scan_out_0, "
+                            "scan_out_1); input clk, scan_en, scan_in_0, scan_in_1, sift_mask_in, a; "
+                            "output scan_out_0, scan_out_1; endmodule", "top")
+        g = Graph(mod, libmodel.Library({}))
+        db_ = {"constraints": {"clocks": ["clk"], "hold": {}}, "ports": {"se": "scan_en", "si": ["scan_in_0",
+               "scan_in_1"], "so": ["scan_out_0", "scan_out_1"], "mask": "sift_mask_in"},
+               "compress": {"mask": "sift_mask_in"}}
+        pat = {"inputs": ins, "outputs": outs, "patterns": pats, "responses": resps,
+               "map": {"pi": ["a"], "po": [], "ff": self.FF, "held": {}},
+               "compress": {"m": 2, "chain_pins": self.PINS}}
+        m = patterns.model(g, db_, pat, self.CHAINS)
+        self.assertEqual(m.si_pins, ["scan_in_0", "scan_in_1", "sift_mask_in"])
+        self.assertEqual(m.so_pins, ["scan_out_0", "scan_out_1"])
+        self.assertEqual([len(x["load"]) for x in m.patterns], [3, 3])
+        self.assertEqual(m.patterns[0]["load"][2], "000")  # every chain in its compactor
+        stil = patterns.stil(m, date="2026-12-13")
+        self.assertNotIn("ScanStructures", stil)
+        self.assertIn("scan compression: 4 internal chains", stil)
+        self.assertIn('"unload": Call "load_unload" { "scan_in_0" = 000;', stil)  # zeros under the last unload
+        tb = patterns.testbench(m, g)
+        self.assertIn("reg [2:0] sift_si_r", tb)
+        self.assertIn("wire [1:0] sift_sov = {scan_out_1, scan_out_0}", tb)
+        # a run of patterns [start, start+np) unloads its last response while the file's next pattern loads (a
+        # chain shorter than the longest shows that load's first bits), zeros only after the file's last
+        self.assertIn("(sift_p < 2) ? sift_load_mem", tb)
+        mem = patterns.mem_files(m)
+        self.assertEqual(len(mem["load"].split()), 6)
+        self.assertEqual(len(mem["unload"].split()), 4)
+        self.assertEqual(report.volume(m)["data_bits"], 2 * (3 * 3 + 2 * 3 + 1))
+
+
 class Reference(unittest.TestCase):
     def test_reference_is_current(self):
         from sipath_sift import reference

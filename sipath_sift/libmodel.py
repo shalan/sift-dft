@@ -349,6 +349,22 @@ class Library:
                 best = (c, pin, d, q[0])
         return best
 
+    def flop(self, avoid=()):
+        """The smallest usable plain flip-flop (rising-edge clock pin, data pin, a true output, no clear, preset or
+        scan pins): (cell, clock pin, data pin, output pin), or None."""
+        best = None
+        for c in self.cells.values():
+            if not c.is_flop or c.dont_use or c.scan_pins or c.seq.clear or c.seq.preset or any(
+                    fnmatch.fnmatchcase(c.name, p) for p in avoid):
+                continue
+            clk, d = _norm(c.seq.clock), _norm(c.seq.next_state)
+            if clk not in c.pins or d not in c.pins or len(c.inputs) != 2:
+                continue
+            q = [o for o in c.outputs if c.output_kind(o) == "q"]
+            if q and (best is None or c.area < best[0].area):
+                best = (c, clk, d, q[0])
+        return best
+
     def tie(self, value: int, avoid=()):
         """The smallest usable cell with no inputs and an output at constant ``value``: (cell, output pin), or None."""
         want = {"0", "1'b0", "0'b0"} if not value else {"1", "1'b1"}

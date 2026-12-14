@@ -1,5 +1,39 @@
 # SiFT status
 
+## M4 (compression) — started 2026-12-13
+
+Exit: 10× test-data reduction with ≤ 0.5 pp coverage loss on picorv32 (H1). Not met yet: step 1 reaches one
+or the other, not both.
+
+| task | state |
+|---|---|
+| H1 step 1: broadcast scan-ins, XOR compactor, X-masking | done, branch `plugins/sift-compress`: `compression.chains` internal chains behind the `chains.max` scan pins (`compress.py`). `sift_stitch` stitches the internal chains to ports of their own, then adds the codec (`ops.insert_codec`): a buffer from scan-in pin `c mod m` to each chain, a balanced tree of XOR2s from the chains on a pin to its scan-out, and with `compression.x_mask` a mask register (one plain flop per chain, loaded through `pins.mask`, held while the response unloads) whose bits take chains out of the compactor. Rules, chains, equivalence and timing see the internal chains through an access view; the codec is skipped like the clock control. ATPG runs on the test view with the codec folded in (one input per scan pin and shift, one output per scan-out pin and shift), so Quaigh's patterns are already pin streams; STIL (no ScanStructures; the codec in a comment) and the testbench shift those, and the replay runs on the routed netlist with the codec. A fault the compressed view leaves untestable is proven again on the view without the codec: testable there, it counts as missed ("lost to compression"). Results below. gcd8, 4 chains on 1 pin with X-masking: DFT PASSED, 22 patterns, 95.87 %, replayed on Verilator and Icarus; with chain 0's mask bit set, breaking that chain (stuck at 0, then 1) changes nothing at the pin, without the mask it shows. The gcd8 example and gcd8 with JTAG and clock control still pass. Not yet with `access: jtag|both`, `at_speed.mode: occ`, `atpg.transition` or `chains.test_time_ms` (`sift_prep` refuses) |
+| H1 step 2: LFSR decompressor, X-tolerant compactor, ATPG through the decompressor | next |
+
+picorv32, `chains.max: 2`, 2026-12-14; all DFT PASSED (sipath's RTL equivalence inconclusive as in every picorv32
+run); replay 200 patterns on Verilator and 64 on Icarus, no mismatch:
+
+| codec | shifts per load | patterns (from) | test coverage | lost to compression | data bits | less data | test time | ATPG |
+|---|---|---|---|---|---|---|---|---|
+| none, 2 × 798 | 798 | 1,098 (2,924) | 99.98 % | | 3,952,800 | | 87.81 ms | |
+| 20 chains on 2 pins, 38 cells | 80 | 579 (2,023) | 99.53 % | 232 | 421,512 | 9.4× | 4.70 ms | 175 s |
+| 40 chains on 2 pins, 78 cells | 40 | 560 (1,809) | 98.28 % | 861 | 318,080 | 12.4× | 2.30 ms | 334 s |
+
+The data cut is smaller than the cut in shift cycles (18.7× and 38×) because the primary inputs and outputs, 408
+bits per pattern, are not compressed; the scan data alone falls 19× at 20 chains.
+
+Found on picorv32 and fixed:
+
+- The test view wrote each scan-out bit as one XOR of all its chains. The fault grading's SAT miters spell a
+  gate's truth table out row by row, so 20 chains on a pin gave 2^20 rows: up to 1.8 GB per fault, 37 GB before
+  the disk filled. The view now uses a tree of two-input XORs, as the hardware does (unit test: fails on the old
+  view).
+- The replay runs in slices (`+start=`, `+np=`), and each slice ended by shifting in zeros. A chain shorter than
+  the longest unloads the next load's first bits, so 15 patterns failed at slice ends; the last unload now loads
+  the file's next pattern, as a tester would.
+- 84 faults on buffers that repair put inside the codec's paths (after the broadcast buffers, inside the
+  compactor) were "unused"; they are now found by the chain test, like those between the pins and the codec.
+
 ## M3 (pattern quality and at-speed) — started 2026-12-12
 
 Exit: at least 20 % fewer patterns; transition-fault coverage reported on picorv32.

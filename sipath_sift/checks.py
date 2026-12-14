@@ -70,11 +70,15 @@ def sift_equiv(ctx, summary):
     if access.virtual(db_):  # internal test ports: ports of the access view, held as created ones
         created |= {ports["se"], *ports["si"], *ports["so"]} | {ports[k] for k in ("shift_clock", "at_speed")
                                                                if ports.get(k)}
-    holds = {p: 0 for p in [ports["se"], *ports["si"]] if p in created}
+    cmp_ = db_.get("compress")
+    if cmp_:  # the codec view's chain ports, held and masked as created ones
+        created |= {*cmp_["si"], *cmp_["so"]}
+    holds = {p: 0 for p in [ports["se"], *ports["si"], *(cmp_["si"] if cmp_ else []),
+                            *([ports["mask"]] if ports.get("mask") else [])] if p in created}
     if ports.get("tm"):
         holds[ports["tm"]] = 0  # test-mode logic transparent
     holds.update({ports[k]: 0 for k in ("shift_clock", "at_speed") if ports.get(k) in created})  # clock control
-    masks = [p for p in ports["so"] if p in created]
+    masks = [p for p in [*ports["so"], *(cmp_["so"] if cmp_ else [])] if p in created]
     if db_.get("jtag"):  # functional mode: the TAP in reset, every boundary cell passes its pin through
         from .jtag import TEST_HOLDS
         pins = db_["jtag"]["pins"]
@@ -125,7 +129,9 @@ def sift_timing(ctx, summary):
     verilog = ctx.path(f"{d.top}.v")
     if not os.path.isfile(verilog):
         verilog = final_netlist(ctx)
-    verilog = view_netlist(ctx, db_, verilog)
+    # the netlist itself with scan compression: the codec's paths (scan pins to chains, chains to the compactor's
+    # outputs, the mask registers) are timed from pin to pin
+    verilog = access.view(verilog, d.top, library(ctx), db_, ctx.path("sift_access_timing.v"), codec=False)
     g = Graph.read(verilog, d.top, library(ctx))
     inputs = [p.name for p in g.mod.ports if p.direction == "input"]
     outputs = [p.name for p in g.mod.ports if p.direction == "output"]

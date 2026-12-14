@@ -9,7 +9,7 @@ from sipath import registry
 from sipath.netlist import parse_verilog
 from sipath.params import Param
 
-from . import access, config, db as sdb, drc, edit, jtag, libmodel, occ, ops
+from . import access, compress, config, db as sdb, drc, edit, jtag, libmodel, occ, ops
 from .names import any_match
 from .netgraph import CONSTS as CONST_NETS, Graph, trace_chain
 
@@ -134,6 +134,9 @@ def sift_prep(ctx):
         want.append(("input", tm))
     if use_occ:
         want += [("input", slow), ("input", asp)]
+    mask = s["pins"]["mask"] if s["compression"]["chains"] and s["compression"]["x_mask"] else None
+    if mask:  # the compactor's chain mask, shifted in with each pattern (sift_stitch)
+        want.append(("input", mask))
     port_errors, created, used = [], [], []
     for direction, name in want:
         if virtual and name != tm:
@@ -231,7 +234,8 @@ def sift_prep(ctx):
                      "so": [config.port_name(s["pins"]["so"], k) for k in range(n)],
                      "tm": tm if tm_used else None,
                      "created": [nm for _, nm in created], "used": used, **({"virtual": True} if virtual else {}),
-                     **({"shift_clock": slow, "at_speed": asp} if occ_rec else {})}
+                     **({"shift_clock": slow, "at_speed": asp} if occ_rec else {}),
+                     **({"mask": mask} if mask else {})}
     if virtual and tm_used:  # the access view's test-mode port reconnects these (the buffer may not last)
         g_new = Graph(parse_verilog(new, d.top, assign_constants=True), lib)
         sdb_["ports"]["pins"] = {x: access.sinks(g_new, x) for x in ([tm, slow, asp] if occ_rec else [tm])}
@@ -513,6 +517,15 @@ def sift_stitch(ctx):
     rebalance = s["chains"]["rebalance"] if p.get("rebalance") is None else bool(p["rebalance"])
     se, si, so = s["pins"]["se"], s["pins"]["si"], s["pins"]["so"]
     virtual = access.virtual(db_)
+    n_comp = int(s["compression"]["chains"] or 0)
+    if n_comp:  # internal chains on temporary ports; the codec puts them behind the scan pins below
+        if p.get("max_chains"):
+            raise ValueError("sift_stitch: max_chains does not go with extensions.sift.compression (set "
+                             "compression.chains)")
+        n = n_comp
+        si, so = f"{compress.PREFIX}si_{{}}", f"{compress.PREFIX}so_{{}}"
+        temp_si, temp_so = compress.chain_ports(n)
+        ops.make_ports(ctx.session, [(x, "input") for x in temp_si] + [(x, "output") for x in temp_so])
     if virtual:  # ports for execute_dft_plan to stitch to; the JTAG hookup makes them internal nets again
         pt = db_["ports"]
         ops.make_ports(ctx.session, [(pt["se"], "input")] + [(x, "input") for x in pt["si"]]
@@ -551,11 +564,16 @@ def sift_stitch(ctx):
     hook = None
     if (db_.get("jtag") or {}).get("scan"):  # the chains behind the TAP's SCAN instruction too
         hook = jtag_hookup(ctx, db_, vpath)
+    codec = None
+    if n_comp:
+        codec = insert_codec(ctx, db_, s, vpath, temp_si, temp_so)
+        db_["compress"] = codec
     buffers = 0
     if p.get("buffer_scan_nets", True):
         m = getattr(ctx.pdk, "repair_margins", None) or {}
         port_nets = [se, *db_["ports"]["si"], *db_["ports"]["so"]] + ([hook["net_se"]] if hook and not virtual
                                                                         else [])
+        port_nets += [db_["ports"]["mask"]] if codec and db_["ports"].get("mask") else []
         if virtual:  # the ports are disconnected: the nets they were on
             port_nets = list(dict.fromkeys(hook["nets"][x] for x in port_nets if x in hook["nets"]))
         buffers = ops.repair_port_nets(ctx.session, port_nets, float(p.get("scan_max_wire") or 400.0),
@@ -566,7 +584,7 @@ def sift_stitch(ctx):
     g = read_view(vpath, ctx.design.top, library(ctx), db_)
     chains, problems = trace_all(g, db_)
     tied = []
-    if problems["unused"] and not virtual:  # ports for chains this variant did not make: scan-outs driven low, scan-ins left open
+    if problems["unused"] and not virtual and not codec:  # ports for chains this variant did not make: scan-outs driven low, scan-ins left open
         from sipath.synth import dont_use
         t = library(ctx).tie(0, dont_use(ctx.pdk, ctx.design))
         if t is None:
@@ -581,13 +599,17 @@ def sift_stitch(ctx):
     total = 0.0
     for ch in chains:
         # access: jtag: the scan ports are temporary, left wherever the pin placer put them: flop to flop only
-        ends = [] if virtual else [ch["si"], ch["so"]]
+        ends = [] if virtual or codec else [ch["si"], ch["so"]]
         pts = [locs.get(x) for x in [*ends[:1], *ch["cells"], *ends[1:]] if locs.get(x)]
         ch["wirelength_um"] = round(sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(pts, pts[1:])), 1)
         total += ch["wirelength_um"]
     if virtual:  # the temporary ports go once the step's timing queries (sipath's metrics too) are done
         gone = [se, *db_["ports"]["si"], *db_["ports"]["so"]]
         ctx.before_save.append(lambda c: ops.drop_ports(c.session, gone))
+    if codec:
+        ctx.before_save.append(lambda c: ops.drop_ports(c.session, temp_si + temp_so))
+    if codec:  # each chain's scan pin, in chain order
+        codec["chain_pins"] = [codec["pin_of"][ch["si"]] for ch in chains]
     db_["chains"] = chains
     db_["stitch"] = {"max_chains": n, "max_length": max_length, "clock_mixing": mixing, "rebalance": rebalance,
                      "unused_ports": problems["unused"], "tied": tied, "lockups": lockups,
@@ -595,6 +617,8 @@ def sift_stitch(ctx):
                      **({"target": choice} if choice else {})}
     sdb.save(ctx, db_)
     lengths = [ch["length"] for ch in chains]
+    if codec:
+        ctx.metrics.update(sift_codec_cells=len(codec["added"]), sift_scan_pins=len(db_["ports"]["si"]))
     ctx.metrics.update(sift_chains=len(chains), sift_chain_max_length=max(lengths) if lengths else 0,
                        sift_chain_cells=sum(lengths), sift_scan_wl_um=round(total, 1), sift_scan_buffers=buffers,
                        sift_lockups=len(lockups),
@@ -607,6 +631,56 @@ def sift_stitch(ctx):
     scan = sum(lengths)
     if flops is not None and scan < flops:
         ctx.outputs["sift_unchained"] = flops - scan
+
+
+def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_so: list[str]) -> dict:
+    """Scan compression's codec (sipath_sift.compress) behind the chains execute_dft_plan stitched to the temporary
+    ports: chains in port order, chain k on scan pin k mod chains.max. The record for sift.json's ``compress``:
+    the internal ports (the codec view's) and the pins they stand for."""
+    from sipath.synth import dont_use
+    lib = library(ctx)
+    ops.write_verilog(ctx.session, vpath)
+    g = Graph.read(vpath, ctx.design.top, lib)
+    used = [c for c, x in enumerate(temp_si) if g.sinks(x)]
+    if not used:
+        raise RuntimeError("sift_stitch: no chain was stitched")
+    m = len(db_["ports"]["si"])
+    if len(used) <= m:
+        raise RuntimeError(f"sift_stitch: compression made only {len(used)} chain(s) for {m} scan pin(s) (fewer scan "
+                           "flops or clock domains than compression.chains asks for)")
+    pins = {c: k % m for k, c in enumerate(used)}
+    mask = db_["ports"].get("mask")
+    clocks = db_["constraints"].get("clocks") or []
+    tails = {}  # the pin driving each chain's scan-out (the temporary port joined whatever net it is on): the
+    for c in used:  # compactor reads that net
+        tr = trace_chain(g, temp_si[c], set(temp_so))
+        if tr["error"]:
+            raise RuntimeError(f"sift_stitch: {tr['error']}")
+        last = tr["cells"][-1]
+        tails[c] = access.driver(g, temp_so[c]) or [last, g.cell(last).scan_pins["so"]]
+    if mask:
+        L = max(len(trace_chain(g, temp_si[c], set(temp_so))["cells"]) for c in used)
+        if len(used) > L:
+            raise RuntimeError(f"sift_stitch: compression.x_mask shifts one mask bit per chain with each load: "
+                               f"{len(used)} chains need a load of at least that many shifts, the longest chain is "
+                               f"{L} (fewer chains, or no x_mask)")
+        if not clocks:
+            raise RuntimeError("sift_stitch: compression.x_mask needs a clock port for the mask registers")
+    avoid = dont_use(ctx.pdk, ctx.design)
+    cells = compress.tcl_cells(compress.find_cells(lib, avoid, bool(mask)))
+    added = ops.insert_codec(ctx.session, [(c, pins[c]) for c in used], temp_si, temp_so, db_["ports"]["si"],
+                             db_["ports"]["so"], db_["ports"]["se"], cells, compress.PREFIX, mask,
+                             clocks[0] if clocks else None)
+    ops.write_verilog(ctx.session, vpath)
+    g = Graph.read(vpath, ctx.design.top, lib)
+    rec = {**{temp_si[c]: access.sinks(g, f"{compress.PREFIX}h_{c}") for c in used},
+           **{temp_so[c]: tails[c] for c in used}}
+    lost = [x for x, v in rec.items() if not v]
+    if lost:
+        raise RuntimeError(f"sift_stitch: the codec left chain ends without pins: {lost[:4]}")
+    return {"chains": len(used), "si": [temp_si[c] for c in used], "so": [temp_so[c] for c in used],
+            "pin_of": {temp_si[c]: pins[c] for c in used}, "mask": mask,
+            "clock": clocks[0] if mask else None, "cells": cells, "added": added, "pins": rec}
 
 
 def read_view(path: str, top: str, lib, db_: dict) -> Graph:
@@ -794,11 +868,12 @@ def tree_fanout(g: Graph, port: str) -> int:
 
 def trace_all(g: Graph, db_: dict) -> tuple[list[dict], dict]:
     """Every chain traced from its scan-in port; ports with nothing attached are reported as unused."""
-    so = set(db_["ports"]["so"])
+    ports = db_.get("compress") or db_["ports"]  # compression: the internal chains' ports of the codec view
+    so = set(ports["so"])
     chains, errors, unused = [], [], []
     hook = (db_.get("stitch") or {}).get("jtag_scan") or {}
     through = {m["inst"]: (m["a0"], m["x"]) for m in hook.get("muxes") or []}
-    for k, si in enumerate(db_["ports"]["si"]):
+    for k, si in enumerate(ports["si"]):
         r = trace_chain(g, si, so, through=through)
         if r["error"] and not r["cells"] and not g.sinks(si):
             unused.append(si)

@@ -18,6 +18,7 @@ from sipath.liberty import parse_function, variables
 
 from .jtag import SCAN_PREFIX as JTAG_SCAN
 from .netgraph import LOCKUP, Graph
+from .compress import is_codec
 from .occ import is_occ
 
 _SIMPLE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
@@ -143,7 +144,9 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
             continue
         if c.physical or c.clock_gate:
             continue  # a clock gate's output is a clock: folded into its flip-flops' next state
-        if is_occ(i.name):  # the clock control: its outputs reach clock pins only (a clock is 0 in the view)
+        # the clock control: its outputs reach clock pins only (a clock is 0 in the view); scan compression's
+        # codec: its outputs reach only the scan pins (the codec view's chain ports stand for them)
+        if is_occ(i.name) or is_codec(i.name):
             for pin in c.outputs:
                 if i.conns.get(pin) is not None:
                     assigns.append(f"assign {nm.ref(i.conns[pin])} = 1'b0;")

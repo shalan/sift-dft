@@ -34,6 +34,7 @@ from collections import deque
 from sipath.liberty import evaluate, parse_function, variables
 
 from .netgraph import CONSTS, Graph, Pin
+from .compress import is_codec
 from .occ import is_occ
 
 MAX_FREE = 8  # most unknown inputs a cell output is enumerated over
@@ -310,6 +311,8 @@ def check(g: Graph, clock_ports: list[str], exclude: list[str], se: str = "scan_
         c = g.lib.get(inst.cell)
         if is_occ(inst.name):
             continue  # SiFT's clock control: test control on the clock path, checked by its pulse test
+        if is_codec(inst.name):
+            continue  # scan compression's codec: on the scan pins only, checked by the pattern replay
         if c is None:
             if inst.conns:
                 add("black_box", "error", f"{inst.name} ({inst.cell}) has no Liberty view",

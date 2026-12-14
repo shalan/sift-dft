@@ -228,9 +228,9 @@ class Circuit:
         self.const_assign: dict[int, bool] = {}  # nets assigned a constant: held inputs (and macro outputs)
         self._fns: dict = {}
         m = mods[top]
-        self.inputs = [p for p in m.ports if p.startswith(("sift_pi_", "sift_ppi_", "sift_mi_"))]
+        self.inputs = [p for p in m.ports if p.startswith(("sift_pi_", "sift_ppi_", "sift_mi_", "sift_ci_"))]
         self.outputs = [p for p in m.ports if p.startswith(("sift_po_", "sift_ppo_", "sift_mo_", "sift_clr_",
-                                                            "sift_pre_"))]
+                                                            "sift_pre_", "sift_co_"))]
         self._flatten(mods, m, "", {})
         self._order()
 
@@ -714,8 +714,8 @@ def classify(c: Circuit, inputs: list[str], patterns: list[str], held: dict, mas
     k_shift = obs_shift = None
     if se and c.named(se) and se in held:
         k_shift = constants(c, force={n: 1 - int(held[se]) for n in c.named(se)})
-        obs_shift = observable(c, k_shift, outs=[c.nets[o] for o in c.outputs if o.startswith("sift_ppo_")
-                                                 and o in c.nets])
+        # the shift path ends at each scan cell (a port, or with compression a wire into the compactor)
+        obs_shift = observable(c, k_shift, outs=[k for o, k in c.nets.items() if o.startswith("sift_ppo_")])
     out, todo = [], []
     for k, f in enumerate(faults):
         site, cell, pin, d, val = f
@@ -920,15 +920,52 @@ def summary_by(faults: list[dict], key: str, classes=("tied", "blocked", "unused
 
 
 def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, patterns, clocks=(), image=None,
-          conflicts: int = 100000, path: str | None = None, compaction: bool = True) -> dict:
+          conflicts: int = 100000, path: str | None = None, compaction: bool = True, pin_side=()) -> dict:
     """Classify every fault of the test view ``sift_cut.v`` in ctx's directory; write the list to ``path``
     (default sift_faults.json) and return the summary (no list). With ``compaction``, also ``keep``: the
-    patterns to keep (indices), checked to detect every fault the whole set detects."""
+    patterns to keep (indices), checked to detect every fault the whole set detects. With scan compression
+    (``sift_cut.full.v`` beside it: the view without the codec) a fault SAT proves untestable through the codec
+    is proven again without it: testable there, it is a fault compression loses, counted as undetected.
+    ``pin_side``: cells between the scan pins and the codec (compress.pin_side): the chain test finds their
+    faults."""
     import json
     with open(ctx.path("sift_cut.v")) as fh:
         c = Circuit(fh.read(), lib)
+    full_path = ctx.path("sift_cut.full.v")
+    lost_to_codec: set[int] = set()
+
+    def prover(todo):
+        res = prove(ctx, c, todo, conflicts=conflicts, image=image)
+        red = [(k, f) for k, f in todo if res.get(k) == "redundant"]
+        if red and os.path.isfile(full_path):
+            with open(full_path) as fh:
+                cf = Circuit(fh.read(), lib)
+            idx = {(f[0], f[2], f[4]): f for f in cf.sites()}
+            again = [(k, idx[(f[0], f[2], f[4])]) for k, f in red if (f[0], f[2], f[4]) in idx]
+            for k, r in prove(ctx, cf, again, conflicts=conflicts, image=image).items():
+                if r == "undetected":
+                    res[k] = "undetected"
+                    lost_to_codec.add(k)
+                elif r == "aborted":
+                    res[k] = "aborted"
+        return res
     res = classify(c, inputs, patterns, held, masked, se=se, roles=net_roles(g, chain_cells, held, clocks),
-                   prover=lambda todo: prove(ctx, c, todo, conflicts=conflicts, image=image))
+                   prover=prover)
+    for k in lost_to_codec:
+        res["list"][k]["why"] = "testable without compression; the shared scan-in bits or the XOR compactor hide it"
+    if pin_side:
+        moved = [f for f in res["list"] if f["site"] in pin_side and f["class"] not in ("detected", "chain")]
+        for f in moved:
+            res["classes"][f["class"]] -= 1
+            res["classes"]["chain"] += 1
+            f["class"], f["why"] = "chain", "between a scan pin and the codec: the chain test finds it"
+        if moved:
+            total, cl = res["faults"], res["classes"]
+            found, untestable = cl["detected"] + cl["chain"], sum(cl[x] for x in UNTESTABLE)
+            res["fault_coverage_pct"] = round(100.0 * found / total, 2) if total else 100.0
+            res["test_coverage_pct"] = round(100.0 * found / (total - untestable), 2) if total > untestable else 100.0
+    if os.path.isfile(full_path):
+        res["compression_lost"] = len(lost_to_codec)
     masks = res.pop("masks")
     if compaction:
         keep = compact(masks, len(patterns))

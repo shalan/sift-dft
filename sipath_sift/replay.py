@@ -332,14 +332,16 @@ def sift_replay(ctx):
     jobs = int(p.get("jobs") or r["jobs"] or 8)
     sim = p.get("simulator") or r["simulator"]
     isample = r["icarus_sample"] if p.get("icarus_sample") is None else p["icarus_sample"]
+    # scan compression: the patterns are the scan pins' streams, replayed on the netlist itself (codec included)
+    g_tb, net_tb = (Graph.read(real, top, library(ctx)), real) if access.compressed(db_) else (g, net)
     # the deliverables, for every pattern: STIL, the testbench and its data; then replay with exactly these
-    mdl = patterns.model(g, db_, pat, chains, float(r.get("period") or 100))
+    mdl = patterns.model(g_tb, db_, pat, chains, float(r.get("period") or 100))
     out_dir = ctx.path("patterns")
     data = os.path.join(out_dir, "data")
     _write_data(data, patterns.mem_files(mdl))
     tb = os.path.join(out_dir, "sift_tb.v")
     with open(tb, "w") as fh:
-        fh.write(patterns.testbench(mdl, g))
+        fh.write(patterns.testbench(mdl, g_tb))
     stil_path = os.path.join(out_dir, f"{top}.stil")
     with open(stil_path, "w") as fh:
         fh.write(patterns.stil(mdl))
@@ -348,18 +350,18 @@ def sift_replay(ctx):
     t0 = time.time()
     if sim == "verilator":
         try:
-            cmd = _verilator(ctx, tb, net, g, jobs)
+            cmd = _verilator(ctx, tb, net_tb, g_tb, jobs)
         except simmodels.Unsupported as e:  # a cell two-state models cannot describe: Icarus for everything
             res["fallback"] = f"icarus: {e}"
             sim = res["simulator"] = "icarus"
     if sim == "icarus":
-        cmd = _icarus(ctx, tb, net)
+        cmd = _icarus(ctx, tb, net_tb)
     res["compile_s"] = round(time.time() - t0, 1)
     res.update(_simulate(ctx, cmd, data, _chunks(n, jobs), "replay"))
     failed, fails = res["failed"], list(res["first_failures"])
     if sim == "verilator" and isample:
         t1 = time.time()
-        icmd = _icarus(ctx, tb, net)
+        icmd = _icarus(ctx, tb, net_tb)
         ic = _simulate(ctx, icmd, data, _chunks(min(isample, n), jobs), "icarus")
         ic["compile_s"] = round(time.time() - t1 - ic["sim_s"], 1)
         res["icarus_sample"] = ic

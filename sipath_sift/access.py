@@ -6,6 +6,11 @@ equivalence, chain tracing, the direct pattern replay, test-mode timing) work on
 netlist with each such net cut from its driver and made a port again (and each scan-out net given an output
 port): the design as the analyses know it from ``access: direct``. The JTAG replay in sift_replay runs on the
 netlist itself, so the hookup is checked there, through the TAP pins alone.
+
+With scan compression (sipath_sift.compress) the view also cuts each internal chain's first scan-in pins and
+last scan-out pin to the ports ``sift_cmp_si_<c>`` / ``sift_cmp_so_<c>`` (the codec view): chains are traced,
+and ATPG and equivalence see them, as without compression. The pattern replay and test-mode timing run on the
+netlist itself, codec included.
 """
 from __future__ import annotations
 
@@ -23,12 +28,23 @@ def virtual(db_: dict | None) -> bool:
     return bool(((db_ or {}).get("ports") or {}).get("virtual"))
 
 
-def port_nets(db_: dict) -> tuple[list[str], list[str], dict[str, str], dict]:
+def compressed(db_: dict | None) -> bool:
+    """Whether the chains are behind scan compression's codec."""
+    return bool((db_ or {}).get("compress"))
+
+
+def port_nets(db_: dict, codec: bool = True) -> tuple[list[str], list[str], dict[str, str], dict]:
     """(inputs, outputs, nets, pins): the virtual test ports; the net each is on when that is another name (a
     scan-out on its last flop's output net: sift_stitch records them); and the pins each stands for (sift_prep
     records test mode's loads, sift_stitch the scan enable's and scan-ins' and each scan-out's driver): placement
-    and timing repair may remove or move the hookup's buffers, the cells' pins stay."""
+    and timing repair may remove or move the hookup's buffers, the cells' pins stay. With ``codec`` and scan
+    compression, also the internal chains' ports (the pins sift_stitch recorded)."""
     pt = db_["ports"]
+    cmp_ = db_.get("compress") if codec else None
+    if not virtual(db_):
+        if not cmp_:
+            return [], [], {}, {}
+        return list(cmp_["si"]), list(cmp_["so"]), {}, dict(cmp_["pins"])
     ins = [pt["se"], *pt["si"]] + ([pt["tm"]] if pt.get("tm") else [])
     ins += [pt[k] for k in ("shift_clock", "at_speed") if pt.get(k)]  # the clock controls' (at_speed.mode occ)
     hook = (db_.get("stitch") or {}).get("jtag_scan") or {}
@@ -153,16 +169,16 @@ def cut(mod, lib, inputs: list[str], outputs: list[str], nets: dict[str, str] | 
     return mod
 
 
-def view(path: str, top: str, lib, db_: dict, out: str) -> str:
-    """The netlist file the analyses read: ``path`` itself, or with virtual test ports the access view written to
-    ``out`` (rewritten when ``path`` is newer)."""
-    if not virtual(db_):
+def view(path: str, top: str, lib, db_: dict, out: str, codec: bool = True) -> str:
+    """The netlist file the analyses read: ``path`` itself, or with virtual test ports (or, with ``codec``, scan
+    compression) the access view written to ``out`` (rewritten when ``path`` is newer)."""
+    if not (virtual(db_) or (codec and compressed(db_))):
         return path
     if os.path.isfile(out) and os.path.getmtime(out) >= os.path.getmtime(path):
         return out
     with open(path) as fh:
         mod = parse_verilog(fh.read(), top, assign_constants=True)
-    ins, outs, nets, pins = port_nets(db_)
+    ins, outs, nets, pins = port_nets(db_, codec)
     with open(out, "w") as fh:
         fh.write(edit.write(cut(mod, lib, ins, outs, nets, pins)))
     return out
