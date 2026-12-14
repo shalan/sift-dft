@@ -979,6 +979,7 @@ def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, pattern
         rnd = random.Random(seed)
         added = ["".join(str(ex[p]) if p in ex else str(rnd.getrandbits(1)) for p in inputs)
                  for k, ex in sorted(examples.items()) if res["list"][k]["class"] == "undetected"]
+        res["top_up"] = {"patterns": 0, "detected": 0}
         if added:
             before = res["classes"]["detected"]
             patterns = list(patterns) + added

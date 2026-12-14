@@ -193,6 +193,8 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                    f"{sum(cl[x] for x in UNTESTABLE)} untestable, {cl['undetected'] + cl['aborted']} missed, "
                    f"{atpg['patterns']} patterns" +
                    (f" (compacted from {fr['compaction']['before']})" if fr.get("compaction") else "") +
+                   (f"; SAT top-up: {fr['top_up']['patterns']} pattern(s) for faults Quaigh missed, "
+                    f"{fr['top_up']['detected']} more detected" if fr.get("top_up") else "") +
                    f"; Quaigh: {det}")
         judged = fr["test_coverage_pct"] if fr else cov["coverage_pct"]
         if min_coverage is None:

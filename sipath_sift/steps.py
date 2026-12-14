@@ -661,14 +661,6 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
             raise RuntimeError(f"sift_stitch: {tr['error']}")
         last = tr["cells"][-1]
         tails[c] = access.driver(g, temp_so[c]) or [last, g.cell(last).scan_pins["so"]]
-    if mask:
-        L = max(len(trace_chain(g, temp_si[c], set(temp_so))["cells"]) for c in used)
-        if len(used) > L:
-            raise RuntimeError(f"sift_stitch: compression.x_mask shifts one mask bit per chain with each load: "
-                               f"{len(used)} chains need a load of at least that many shifts, the longest chain is "
-                               f"{L} (fewer chains, or no x_mask)")
-        if not clocks:
-            raise RuntimeError("sift_stitch: compression.x_mask needs a clock port for the mask registers")
     cs = s["compression"]
     plan = None
     if (cs.get("decompressor") or "lfsr") == "lfsr":
@@ -677,6 +669,15 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
         bits = int(cs.get("lfsr_bits") or 24)
         plan = compress.lfsr_plan(bits, m, len(used), int(ctx.params.get("seed") or 1))
         plan["warmup"] = compress.default_warmup(bits, m) if cs.get("warmup") is None else int(cs["warmup"])
+    if mask:
+        L = max(len(trace_chain(g, temp_si[c], set(temp_so))["cells"]) for c in used)
+        L += plan["warmup"] if plan else 0
+        if len(used) > L:
+            raise RuntimeError(f"sift_stitch: compression.x_mask shifts one mask bit per chain with each load: "
+                               f"{len(used)} chains need a load of at least that many shifts, a load is {L} "
+                               f"(fewer chains, or no x_mask)")
+        if not clocks:
+            raise RuntimeError("sift_stitch: compression.x_mask needs a clock port for the mask registers")
     avoid = dont_use(ctx.pdk, ctx.design)
     cells = compress.tcl_cells(compress.find_cells(lib, avoid, bool(mask), bool(plan)))
     added = ops.insert_codec(ctx.session, [(c, pins[c]) for c in used], temp_si, temp_so, db_["ports"]["si"],

@@ -101,7 +101,7 @@ or, through JTAG, on TCK under the TAP's SCAN_AS instruction
 
 It is tested on sky130 hd only. It supports full scan, stuck-at and
 transition faults, on-chip clock control with direct scan access or
-through the TAP, and scan compression by broadcast scan-ins and an XOR
+through the TAP, and scan compression with an LFSR decompressor and an XOR
 compactor ([scan compression](docs/sift.md#scan-compression)). See
 [limits](docs/sift.md#limits).
 

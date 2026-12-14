@@ -207,8 +207,24 @@ extensions:
 `sift_stitch` stitches `compression.chains` internal chains and adds a codec
 between them and the `chains.max` scan pins:
 
-- **Broadcast.** Scan-in pin `k` feeds every chain `c` with `c mod chains.max = k`
-  (through a buffer `sift_cmp_bi_<c>`). Chains on one pin load the same bits.
+- **Decompressor** (`compression.decompressor`):
+  - `lfsr` (the default). The scan-in pins feed an LFSR of
+    `compression.lfsr_bits` stages (default 24; a primitive polynomial, so it
+    runs through every nonzero state). Pin `k` is XORed into stage
+    `round(k × bits / chains.max)`. A phase shifter feeds each chain the XOR of
+    three stages, a different three for each chain. The LFSR runs on the scan
+    clock, and every stage's D is ANDed with scan enable: capture clears it, so
+    every load starts from 0 and depends only on that load's pin bits. A load
+    takes `compression.warmup` more shifts than the longest chain (default
+    `lfsr_bits / (1.5 × chains.max)`, rounded up: 8 for 24 bits on 2 pins), so
+    that the first bits the chains keep already depend on many pin bits. Cells:
+    `sift_cmp_df_*` (stages), `sift_cmp_dg_*` (the ANDs), `sift_cmp_dx_*`
+    (feedback), `sift_cmp_di_*` (injection), `sift_cmp_dp_*` (phase shifter).
+    The register powers up unknown, so the STIL and the testbench give one
+    clock with scan enable low before the first load.
+  - `broadcast`. Scan-in pin `k` feeds every chain `c` with
+    `c mod chains.max = k` (through a buffer `sift_cmp_bi_<c>`). Chains on one
+    pin load the same bits.
 - **XOR compactor.** Scan-out pin `k` is the XOR of those chains' scan-outs
   (a balanced tree of `sift_cmp_x_*` gates).
 - **X-masking** (`compression.x_mask: true`, off by default). Each chain gets
@@ -217,25 +233,36 @@ between them and the `chains.max` scan pins:
   pattern's response unloads. Shifting them needs at least one shift per
   chain, so the longest chain must be at least as long as the chain count.
 
-A load takes as many shifts as the longest internal chain, so a codec with
-`compression.chains` = 10 × `chains.max` shifts about ten times fewer cycles
-per pattern.
+A load takes as many shifts as the longest internal chain (plus the LFSR's
+warm-up), so a codec with `compression.chains` = 10 × `chains.max` shifts
+about ten times fewer cycles per pattern.
 
 **What ATPG sees.** The chains, the checks and the equivalence proof see the
 internal chains on ports of their own (`sift_cmp_si_<c>`, `sift_cmp_so_<c>`).
 ATPG runs on the test view with the codec folded in: one input per scan-in pin
 and shift, one output per scan-out pin and shift (the XOR of what the chains
-show). Its patterns are already the pin streams. The STIL and the testbench
+show). With the LFSR every cell's pseudo-input is the XOR of the pin inputs
+that reach it (the LFSR is linear: SiFT runs it once on symbols to find them).
+Its patterns are already the pin streams. The STIL and the testbench
 shift those streams through the pins, and `sift_replay` replays them on the
 routed netlist itself, codec included.
 
-**What it costs.** Chains on one pin cannot load independent values, and the
-XOR can hide two fault effects that cancel. SiFT proves each fault the
+**What it costs.** The pins carry fewer bits than the chains hold, so not every
+set of cell values can be loaded: with broadcast, chains on one pin always hold
+the same bits; with the LFSR, a pattern can set about as many cells as the
+load has pin bits, any of them. And the XOR can hide two fault effects that
+cancel. SiFT proves each fault the
 compressed view leaves untestable again without the codec. A fault testable
 there counts as *missed*, not untestable, and the report's "scan compression"
 line gives the count. Buffers and inverters on the codec's shift paths (repair
 buffers between the scan pins and the codec, between the broadcast buffers and
 the chain heads, and inside the compactor) count as found by the chain test.
+
+**SAT top-up** (`atpg.top_up`, on by default with the LFSR). The LFSR's view
+is many XORs deep, and Quaigh gives up on faults that SAT can still test. The
+fault grading proves every fault Quaigh missed with ABC, and with top-up it
+keeps the input ABC found for each testable one as a new pattern. Compaction
+then runs over Quaigh's patterns and these together.
 
 **How far it goes.** On picorv32, 20 chains on 2 pins cut the test data 9.4×
 for 0.45 pp of test coverage, and 40 chains 12.4× for 1.70 pp (see Results).
@@ -793,6 +820,8 @@ nets cut into ports), so the TAP's side is checked by that replay.
 | `at_speed.mode: occ works with access: direct or jtag, not both, for now` | Use `access: jtag` (the TAP's SCAN_AS) or `direct`. |
 | `compression.chains: N internal chains behind M scan pin(s) ... is no compression` | Set `compression.chains` above `chains.max`. |
 | `extensions.sift.compression works with access: direct ...` | Compression needs direct scan pins, stuck-at patterns only, and no test-time target for now. |
+| `compression.lfsr_bits: N stages for M scan pins` | The LFSR needs a stage per scan-in pin: more bits, or fewer pins. |
+| `compression.decompressor lfsr needs a clock port` | The LFSR runs on the scan clock: the design needs a clock in `constraints`, or use `decompressor: broadcast`. |
 | `compression.x_mask shifts one mask bit per chain with each load` | The mask register is as long as the chain count, so it must fit in one load: use fewer internal chains, or no `x_mask`. |
 | Quaigh not found | Build `sipath-sift-tools:0.1.0` (see [install](#install)), or put `quaigh` on `PATH` for native tools. |
 
@@ -808,8 +837,9 @@ nets cut into ports), so the TAP's side is checked by that replay.
   by logic behind a test clock mux take the source clock's pulses, so their
   flops are tested at the source clock's period. No launch-on-shift, path-delay or
   small-delay patterns.
-- **Compression:** broadcast scan-ins and an XOR compactor only (no
-  decompressor yet), with `access: direct` and stuck-at patterns.
+- **Compression:** an LFSR (or broadcast) decompressor and an XOR compactor,
+  with `access: direct` and stuck-at patterns. The compactor is not X-tolerant
+  beyond the per-chain mask.
 - **Fault classes:** "chain" is judged structurally (the net is on the shift
   path, or it drives clock or set/reset pins of chain flops); the chain test is
   not simulated fault by fault.

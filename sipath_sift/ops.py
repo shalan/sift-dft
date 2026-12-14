@@ -239,12 +239,12 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
     if mask:
         L.append(f"set __prev [__pnet $__b {q(mask)}]")
     lfsr_names: list[str] = []
-    if lfsr:  # the register first, its stages' outputs as nets __s(<i>)
+    if lfsr:  # the register first, its stages' outputs as nets __lq(<i>)
         fl, an = cells["flop"], cells["and"]
         n = int(lfsr["bits"])
         for i in range(n):
-            L.append(f"set __s({i}) [__new $__b {q(prefix + f'df_{i}_q')}]")
-        level, k = [f"$__s({e - 1})" for e in lfsr["poly"]], 0
+            L.append(f"set __lq({i}) [__new $__b {q(prefix + f'df_{i}_q')}]")
+        level, k = [f"$__lq({e - 1})" for e in lfsr["poly"]], 0
         while len(level) > 1:  # the feedback: a tree of XORs over the polynomial's stages
             nxt = []
             for a in range(0, len(level) - 1, 2):
@@ -260,7 +260,7 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
         fb = level[0]
         inj = {int(s_): p for p, s_ in enumerate(lfsr["inject"])}
         for i in range(n):
-            src = fb if i == 0 else f"$__s({i - 1})"
+            src = fb if i == 0 else f"$__lq({i - 1})"
             if i in inj:
                 p, di = inj[i], f"{prefix}di_{inj[i]}"
                 L.append(f"set __di [__new $__b {q(di + '_x')}]; __gate $__b $__db {q(xor['master'])} {q(di)} "
@@ -271,7 +271,7 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
             L.append(f"set __dg [__new $__b {q(dg + '_x')}]; __gate $__b $__db {q(an['master'])} {q(dg)} "
                      f"[list {q(an['a'])} $__se {q(an['b'])} {src} {q(an['x'])} $__dg]; "
                      f"__gate $__b $__db {q(fl['master'])} {q(df)} "
-                     f"[list {q(fl['clk'])} $__ck {q(fl['d'])} $__dg {q(fl['q'])} $__s({i})]")
+                     f"[list {q(fl['clk'])} $__ck {q(fl['d'])} $__dg {q(fl['q'])} $__lq({i})]")
             lfsr_names += [dg, df]
     leaves: dict[int, list[str]] = {}
     for e, (c, p) in enumerate(chains):
@@ -280,7 +280,7 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
                  f"set __h [__new $__b {q(prefix + 'h_' + str(c))}]; "
                  "foreach __it [$__h0 getITerms] { $__it disconnect; $__it connect $__h }")
         if lfsr:  # the phase shifter: the XOR of three stages
-            a, b, d = (f"$__s({x})" for x in lfsr["taps"][e])
+            a, b, d = (f"$__lq({x})" for x in lfsr["taps"][e])
             dp, dq = f"{prefix}dp_{c}", f"{prefix}dq_{c}"
             if "xor3" in cells:
                 x3 = cells["xor3"]
