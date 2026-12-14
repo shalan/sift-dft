@@ -98,7 +98,7 @@ def insert_lockups(s, items: list[dict]) -> list[str]:
 
 def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, latch: dict, orc: dict,
                 prefix: str, internal: list[str] | None = None, si_all: list[str] | None = None,
-                so_all: list[str] | None = None) -> dict:
+                so_all: list[str] | None = None, head: str | None = None) -> dict:
     """The chains behind the TAP (its SCAN instruction): for chain k a latch ``<prefix>lock_<k>`` (open while TCK
     is low) on the previous segment's end (the boundary register's end, on ``ret``'s input, for chain 0; chain k-1's
     scan-out port net after that) and a mux ``<prefix>mux_<k>`` choosing the scan-in port (``a0``) or that latch
@@ -109,7 +109,8 @@ def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, l
 
     ``internal`` (access: jtag): the test ports to turn into internal nets (every scan port, used or not). Then no
     mux and no OR: each latch drives its scan-in net, a buffer ``<prefix>se_buf`` (``orc``: {master, a, x}) drives
-    the scan-enable net from ``sift_scan_se``, and the ports go (their nets keep the names)."""
+    the scan-enable net from ``sift_scan_se``, and the ports go (their nets keep the names). ``head`` (a port, TDI):
+    chain 0's latch takes it instead of the boundary register's end (scan compression's decompressor)."""
     L = ["set __b [ord::get_db_block]; set __db [ord::get_db]",
          "proc __mk {b db m n} { set i [odb::dbInst_create $b [$db findMaster $m] $n]; return $i }",
          "proc __net {b n} { set x [$b findNet $n]; if {$x eq \"NULL\"} { error \"net $n not found\" }; return $x }",
@@ -122,6 +123,7 @@ def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, l
          "foreach __it [$__ret getITerms] { if {[$__it isInputSignal]} { set __reti $__it } }",
          "set __prev [$__reti getNet]",
          "set __sel [__net $__b sift_scan_sel]; set __tck [__pnet $__b " + q(tck) + "]",
+         *([f"set __prev [__pnet $__b {q(head)}]"] if head else []),
          "set __o {}"]
     for k, ch in enumerate(chains):
         m, la = f"{prefix}mux_{k}", f"{prefix}lock_{k}"
@@ -197,7 +199,8 @@ def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, l
 
 def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: list[str], si: list[str],
                  so: list[str], se: str, cells: dict, prefix: str, mask: str | None = None,
-                 clock: str | None = None, lfsr: dict | None = None) -> list[str]:
+                 clock: str | None = None, lfsr: dict | None = None, mask_hold: bool = False,
+                 out_buffer: bool = False) -> list[str]:
     """Scan compression's codec (sipath_sift.compress) on the stitched block. ``chains``: [(c, p)]: chain ``c``
     was stitched to the ports ``temp_si[c]`` / ``temp_so[c]`` and goes on scan pin ``p``. A buffer
     ``<prefix>bi_<c>`` from scan-in port ``si[p]`` now drives its first scan-in pins (moved to the net
@@ -211,13 +214,19 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
     ``<prefix>df_<i>`` on ``clock``, each D the AND (``<prefix>dg_<i>``) of ``se`` and the previous stage (stage 0:
     the feedback XOR tree ``<prefix>dx_<k>`` of the polynomial's stages), XORed (``<prefix>di_<p>``) with scan-in
     port ``si[p]`` at its injection stage; chain ``c``'s first scan-in pins are driven by ``<prefix>dp_<c>``, the
-    XOR of its three stages (an XOR3, or two XORs ``dp``/``dq``). The instances added."""
+    XOR of its three stages (an XOR3, or two XORs ``dp``/``dq``). ``clock``: a port, or a net (the clock
+    control's output). With ``mask_hold`` (two capture pulses: transition patterns) the mask shift register holds
+    while ``se`` is 0 (mux ``<prefix>mh_<c>``), so the second pulse gives the hold register the same bits. With
+    ``out_buffer`` (behind the TAP: the scan-out is an internal net, timed as a port with a pin's load) a buffer
+    ``<prefix>bo_<p>`` drives each scan-out after its XOR tree. The instances added."""
     L = ["set __b [ord::get_db_block]; set __db [ord::get_db]; set __o {}",
          "proc __mk {b db m n} { set i [odb::dbInst_create $b [$db findMaster $m] $n]; "
          "if {$i eq \"NULL\"} { error \"cannot make $n ($m)\" }; return $i }",
          "proc __pnet {b p} { set t [$b findBTerm $p]; if {$t eq \"NULL\"} { error \"port $p not found\" }; "
          "set x [$t getNet]; if {$x eq \"NULL\"} { set x [$b findNet $p]; "
          "if {$x eq \"NULL\"} { set x [odb::dbNet_create $b $p] }; $t connect $x }; return $x }",
+         "proc __cnet {b n} { if {[$b findBTerm $n] ne \"NULL\"} { return [__pnet $b $n] }; "
+         "set x [$b findNet $n]; if {$x eq \"NULL\"} { error \"clock net $n not found\" }; return $x }",
          "proc __new {b n} { set x [$b findNet $n]; if {$x eq \"NULL\"} { set x [odb::dbNet_create $b $n] }; "
          "return $x }",
          "proc __place {i net} { foreach __t [$net getITerms] { set __j [$__t getInst]; if {$__j ne $i && "
@@ -242,7 +251,7 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
          "set i [$b findInst $m]; $i setLocation $x $y; $i setPlacementStatus PLACED }; return 1 }"]
     buf, xor = cells["buf"], cells["xor"]
     if mask or lfsr:
-        L.append(f"set __ck [__pnet $__b {q(clock)}]; set __se [__pnet $__b {q(se)}]")
+        L.append(f"set __ck [__cnet $__b {q(clock)}]; set __se [__pnet $__b {q(se)}]")
     if mask:
         L.append(f"set __prev [__pnet $__b {q(mask)}]")
     lfsr_names: list[str] = []
@@ -310,11 +319,16 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
                  f"set __leaf_{c} $__z; set __hd({c}) [__drv $__h]; set __zd({c}) [__drv $__z]")
         if mask:
             fl, mx, an = cells["flop"], cells["mux"], cells["andn"]
-            mr, ms, mm, mk = (f"{prefix}{x}_{c}" for x in ("mr", "ms", "mm", "mk"))
+            mr, ms, mm, mk, mh = (f"{prefix}{x}_{c}" for x in ("mr", "ms", "mm", "mk", "mh"))
             L.append(
                 f"set __r [__mk $__b $__db {q(fl['master'])} {q(mr)}]; set __rq [__new $__b {q(mr + '_q')}]; "
-                f"[$__r findITerm {q(fl['clk'])}] connect $__ck; [$__r findITerm {q(fl['d'])}] connect $__prev; "
-                f"[$__r findITerm {q(fl['q'])}] connect $__rq; set __prev $__rq; "
+                f"[$__r findITerm {q(fl['clk'])}] connect $__ck; [$__r findITerm {q(fl['q'])}] connect $__rq; "
+                + (f"set __hm [__mk $__b $__db {q(mx['master'])} {q(mh)}]; set __hx [__new $__b {q(mh + '_x')}]; "
+                   f"[$__hm findITerm {q(mx['a'])}] connect $__rq; [$__hm findITerm {q(mx['b'])}] connect $__prev; "
+                   f"[$__hm findITerm {q(mx['s'])}] connect $__se; [$__hm findITerm {q(mx['x'])}] connect $__hx; "
+                   f"[$__r findITerm {q(fl['d'])}] connect $__hx; lappend __o {q(mh)}; "
+                   if mask_hold else f"[$__r findITerm {q(fl['d'])}] connect $__prev; ")
+                + f"set __prev $__rq; "
                 f"set __s [__mk $__b $__db {q(fl['master'])} {q(ms)}]; set __sq [__new $__b {q(ms + '_q')}]; "
                 f"set __u [__mk $__b $__db {q(mx['master'])} {q(mm)}]; set __ux [__new $__b {q(mm + '_x')}]; "
                 f"[$__u findITerm {q(mx['a'])}] connect $__rq; [$__u findITerm {q(mx['b'])}] connect $__sq; "
@@ -324,7 +338,7 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
                 f"set __k [__mk $__b $__db {q(an['master'])} {q(mk)}]; set __kx [__new $__b {q(mk + '_x')}]; "
                 f"[$__k findITerm {q(an['a'])}] connect $__z; [$__k findITerm {q(an['b'])}] connect $__sq; "
                 f"[$__k findITerm {q(an['x'])}] connect $__kx; set __leaf_{c} $__kx; "
-                f"foreach __i [list $__k $__u $__s $__r] {{ __place $__i $__z }}; "
+                f"foreach __i [list $__k $__u $__s $__r{' $__hm' if mask_hold else ''}] {{ __place $__i $__z }}; "
                 f"lappend __o {q(mr)} {q(ms)} {q(mm)} {q(mk)}")
         leaves.setdefault(p, []).append(f"$__leaf_{c}")
     for p, lv in sorted(leaves.items()):
@@ -341,7 +355,7 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
             nxt = []
             for a in range(0, len(level) - 1, 2):
                 x = f"{prefix}x_{p}_{k}"
-                last = len(level) == 2
+                last = len(level) == 2 and not out_buffer
                 out = f"[__pnet $__b {q(so[p])}]" if last else f"[__new $__b {q(x + '_x')}]"
                 L.append(f"set __g [__mk $__b $__db {q(xor['master'])} {q(x)}]; "
                          f"[$__g findITerm {q(xor['a'])}] connect {level[a]}; "
@@ -353,6 +367,12 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
             if len(level) % 2:
                 nxt.append(level[-1])
             level = nxt
+        if out_buffer:
+            bo = f"{prefix}bo_{p}"
+            L.append(f"set __g [__mk $__b $__db {q(buf['master'])} {q(bo)}]; "
+                     f"[$__g findITerm {q(buf['a'])}] connect {level[0]}; "
+                     f"[$__g findITerm {q(buf['x'])}] connect [__pnet $__b {q(so[p])}]; __place $__g {level[0]}; "
+                     f"lappend __o {q(bo)}")
     # OpenROAD's scan-chain records (DEF SCANCHAINS) name the temporary ports: point them at the pins replacing
     # them (chain_<k> was stitched to temp_si[k] / temp_so[k]), or writing a DEF fails once the ports are gone
     L.append("foreach __c [[$__b getDft] getScanChains] { "

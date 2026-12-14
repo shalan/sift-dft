@@ -331,12 +331,21 @@ class Circuit:
         self.out_nets = {self.nets[p] for p in self.outputs if p in self.nets}
 
     # ----------------------------------------------------------------------- simulation
-    def simulate(self, inputs: dict[str, int], width: int) -> list[int]:
+    def simulate(self, inputs: dict[str, int], width: int, force: dict[int, int] | None = None) -> list[int]:
+        """Every net's bits (one per pattern). ``force``: {net: bits} for nets whose driving gate is overridden
+        (the second capture cycle of a compressed view: the pseudo-inputs are the first cycle's next state)."""
         M = (1 << width) - 1
         v = [0] * len(self.names)
         for p, bits in inputs.items():
             if p in self.nets:
                 v[self.nets[p]] = bits
+        if force:
+            for n, bits in force.items():
+                v[n] = bits
+            for g in self.gates:
+                if g.out not in force:
+                    v[g.out] = g.fn(M, *[v[n] for n in g.ins])
+            return v
         for g in self.gates:
             v[g.out] = g.fn(M, *[v[n] for n in g.ins])
         return v
@@ -496,7 +505,7 @@ def constants(c: Circuit, free=frozenset(), force=None) -> list:
     for n, b in v_force.items():
         v[n] = b
     for g in c.gates:
-        if g.out in c.const_assign or g.out in v_force:
+        if g.out in c.const_assign or g.out in v_force or g.out in free:
             continue
         known = {a: v[n] for a, n in zip(g.names, g.ins)}
         v[g.out] = _const(g.tree, g.names, known)

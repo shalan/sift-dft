@@ -51,7 +51,12 @@ class Unsupported(ValueError):
 
 
 class Frames:
-    """Two capture cycles of a test view: frame 2's flip-flop inputs are frame 1's next state."""
+    """Two capture cycles of a test view: frame 2's flip-flop inputs are frame 1's next state.
+
+    With scan compression (the view with the codec folded in, ``sipath_sift.compress.view``) the pseudo-inputs
+    ``sift_ppi_<k>`` are wires the decompressor drives from the scan pins' inputs: frame 1 computes them so,
+    frame 2 overrides them with frame 1's next state; what is observed is the compactor's outputs
+    ``sift_co_*`` in frame 2 (two errors on one output in one shift cancel, as on the tester)."""
 
     def __init__(self, c: F.Circuit):
         if any(n.startswith(("sift_p1.", "sift_p2.")) for n in c.nets):
@@ -59,21 +64,22 @@ class Frames:
                               "supported there yet")
         self.c = c
         self.next_of: dict[int, int] = {}  # ppi net -> ppo net
-        for p in c.inputs:
-            if p.startswith("sift_ppi_") and p in c.nets:
+        self.compressed = any(o.startswith("sift_co_") for o in c.outputs)
+        ppi = ([p for p in c.inputs if p.startswith("sift_ppi_")] if not self.compressed
+               else [n for n in c.nets if n.startswith("sift_ppi_")])
+        for p in ppi:
+            if p in c.nets:
                 o = "sift_ppo_" + p[len("sift_ppi_"):]
                 if o not in c.nets:
                     raise ValueError(f"test view: {p} without {o}")
                 self.next_of[c.nets[p]] = c.nets[o]
-        self.obs = {c.nets[o] for o in c.outputs if o.startswith("sift_ppo_") and o in c.nets}
+        pre = "sift_co_" if self.compressed else "sift_ppo_"
+        self.obs = {c.nets[o] for o in c.outputs if o.startswith(pre) and o in c.nets}
 
     def simulate(self, bits: dict[str, int], width: int) -> tuple[list[int], list[int]]:
         c = self.c
         g1 = c.simulate(bits, width)
-        b2 = dict(bits)
-        for i, o in self.next_of.items():
-            b2[c.names[i]] = g1[o]
-        return g1, c.simulate(b2, width)
+        return g1, c.simulate(bits, width, force={i: g1[o] for i, o in self.next_of.items()})
 
 
 def _nets(c, locs) -> list[int]:
@@ -109,7 +115,7 @@ def responses(fr: Frames, ins: list[str], outs: list[str], patterns: list[str]) 
         return []
     c = fr.c
     _, g2 = fr.simulate(F._bits(ins, patterns), len(patterns))
-    cols = [(g2[c.nets[o]] if o.startswith("sift_ppo_") and o in c.nets else None) for o in outs]
+    cols = [(g2[c.nets[o]] if c.nets.get(o) in fr.obs else None) for o in outs]
     return ["".join("X" if v is None else str(v >> j & 1) for v in cols) for j in range(len(patterns))]
 
 
@@ -133,17 +139,19 @@ def miter_blif(fr: Frames, where, fault) -> tuple[str, list[str]]:
             todo += c.fanout[c.gates[gi].out]
     outs = sorted({c.gates[gi].out for gi in cone} & fr.obs)
 
-    def fanin(roots, into):
-        todo = [c.level[n] for n in roots if n in c.level]
+    cut = fr.next_of  # frame 2's flip-flop inputs (a compressed view's decompressor drives them in frame 1 only)
+
+    def fanin(roots, into, stop=()):
+        todo = [c.level[n] for n in roots if n in c.level and n not in stop]
         while todo:
             gi = todo.pop()
             if gi not in into:
                 into.add(gi)
-                todo += [c.level[n] for n in c.gates[gi].ins if n in c.level]
+                todo += [c.level[n] for n in c.gates[gi].ins if n in c.level and n not in stop]
     need2: set[int] = set()
-    fanin(outs, need2)
-    fanin([n for gi in cone for n in c.gates[gi].ins], need2)
-    leaves2 = {n for gi in need2 | cone for n in c.gates[gi].ins if n not in c.level}
+    fanin(outs, need2, cut)
+    fanin([n for gi in cone for n in c.gates[gi].ins], need2, cut)
+    leaves2 = {n for gi in need2 | cone for n in c.gates[gi].ins if n not in c.level or n in cut}
     launch = _nets(c, locs)
     need1: set[int] = set()
     fanin([fr.next_of[n] for n in leaves2 if n in fr.next_of] + launch, need1)
@@ -157,9 +165,9 @@ def miter_blif(fr: Frames, where, fault) -> tuple[str, list[str]]:
         return nm[n] if n in inputs else f"a{n}"
 
     def B(n):
-        if n in inputs:
-            return A(fr.next_of[n]) if n in fr.next_of else nm[n]
-        return f"b{n}"
+        if n in cut:
+            return A(cut[n])
+        return nm[n] if n in inputs else f"b{n}"
 
     def Fz(n):
         return f"f{n}" if c.level.get(n) in cone else B(n)
@@ -167,7 +175,7 @@ def miter_blif(fr: Frames, where, fault) -> tuple[str, list[str]]:
                      {nm[n] for n in leaves1 if n in inputs})
     lines = [".model miter", ".inputs " + " ".join(used_in), ".outputs m"]
     lines += [f".names {A(n)}" for n in sorted(leaves1 - inputs)]  # undriven: 0, as in simulation
-    lines += [f".names {B(n)}" for n in sorted(leaves2 - inputs)]
+    lines += [f".names {B(n)}" for n in sorted(leaves2 - inputs - set(cut))]
     for gi in sorted(need1):
         g = c.gates[gi]
         F.blif_gate(lines, [A(n) for n in g.ins], A(g.out), g)
@@ -268,15 +276,16 @@ def structural(fr: Frames, faults: list, where, held: dict, se: str | None, role
     """{fault index: (class, why)} for the faults of ``which`` structure alone settles; the others are left out."""
     c = fr.c
     held_nets = {n for h in held for n in c.named(h)}
-    k_all = F.constants(c)
-    k_design = F.constants(c, free=held_nets)
+    ppi = frozenset(fr.next_of)  # unknown: frame 2 takes them from frame 1 (a decompressor's 0 holds in frame 1 only)
+    k_all = F.constants(c, free=ppi)
+    k_design = F.constants(c, free=held_nets | ppi)
     obs_any = F.observable(c, None)
     obs_ff = F.observable(c, k_all, outs=fr.obs)
     obs_ff_design = F.observable(c, k_design, outs=fr.obs)
     obs_out = F.observable(c, k_all)
     k_shift = obs_shift = None
     if se and c.named(se) and se in held:
-        k_shift = F.constants(c, force={n: 1 - int(held[se]) for n in c.named(se)})
+        k_shift = F.constants(c, free=ppi, force={n: 1 - int(held[se]) for n in c.named(se)})
         obs_shift = F.observable(c, k_shift, outs=fr.obs)
     out = {}
     for k in which:
@@ -429,13 +438,60 @@ def generate(c: F.Circuit, ins: list[str], outs: list[str], held: dict, se: str 
 
 
 # --------------------------------------------------------------------------- the step's part
+def recount(res: dict):
+    """``res``'s class counts and coverages again from its fault list (after classes changed)."""
+    counts = {x: 0 for x in CLASSES}
+    for f in res["list"]:
+        counts[f["class"]] += 1
+    total = len(res["list"])
+    excl = sum(counts[x] for x in EXCLUDED)
+    res["classes"] = counts
+    res["fault_coverage_pct"] = round(100.0 * counts["detected"] / total, 2) if total else 100.0
+    res["test_coverage_pct"] = round(100.0 * counts["detected"] / (total - excl), 2) if total > excl else 100.0
+
+
+def codec_second_opinion(full: F.Circuit, res: dict, solve, log=None) -> int:
+    """Scan compression: each fault SAT proved untestable through the codec is proven again on the view without
+    it (``full``); testable there, compression loses it: undetected. Returns how many."""
+    fr = Frames(full)
+    where = full.where()
+    idx = {(f[0], f[2], f[4]): f for f in full.sites()}
+    val = {"slow-to-rise": 0, "slow-to-fall": 1}
+    todo = [k for k, f in enumerate(res["list"]) if f["class"] == "untestable"
+            and (f["site"], f["pin"], val[f["kind"]]) in idx]
+    lost = 0
+    for a in range(0, len(todo), 128):
+        chunk = todo[a:a + 128]
+        items = []
+        for k in chunk:
+            f = res["list"][k]
+            items.append((k, miter_blif(fr, where, idx[(f["site"], f["pin"], val[f["kind"]])])[0]))
+        out = solve(items)
+        for k in chunk:
+            r = out.get(k, ("aborted",))[0]
+            f = res["list"][k]
+            if r == "sat":
+                f["class"], f["why"] = "undetected", ("testable without compression; the decompressor's shared "
+                                                      "bits or the XOR compactor hide it")
+                lost += 1
+            elif r == "aborted":
+                f["class"], f["why"] = "aborted", "SAT gave no answer within its limit (without compression)"
+    if log:
+        log(f"compression: {len(todo)} untestable through the codec proven again without it, {lost} testable")
+    return lost
+
+
 def run(ctx, lib, g, chain_cells, cmap, se: str, ins: list[str], outs: list[str], clocks, period: float,
-        settings: dict, image=None, jobs: int = 8) -> dict:
+        settings: dict, image=None, jobs: int = 8, codec: dict | None = None, pin_side=()) -> dict:
     """Transition patterns for sift_atpg: ``patterns_tdf.json`` and ``sift_faults_tdf.json`` in ctx's
-    directory; returns the summary (classes, coverage, files, run statistics)."""
+    directory; returns the summary (classes, coverage, files, run statistics). ``codec``: scan compression
+    ({"m", "chain_pins"}): ``sift_cut.v`` is the view with the codec folded in and the patterns are the scan pins'
+    streams; a fault untestable through the codec is proven again on ``sift_cut.full.v`` (``compression_lost``),
+    and the faults of ``pin_side`` (cells between the scan pins and the codec) are on the shift path."""
     import json
     import logging
     logger = logging.getLogger("sipath")
+    say = lambda m: logger.info("sift_atpg transition: %s", m)  # noqa: E731
     with open(ctx.path("sift_cut.v")) as fh:
         c = F.Circuit(fh.read(), lib)
     held = dict(cmap.held)
@@ -443,13 +499,22 @@ def run(ctx, lib, g, chain_cells, cmap, se: str, ins: list[str], outs: list[str]
                        jobs, image)
     res = generate(c, ins, outs, held, se, roles=F.net_roles(g, chain_cells, held, clocks), solve=solve,
                    random_batches=int(settings.get("transition_random") or 0), seed=1,
-                   compaction=bool(settings.get("compact", True)),
-                   log=lambda m: logger.info("sift_atpg transition: %s", m))
+                   compaction=bool(settings.get("compact", True)), log=say)
+    if codec:
+        for f in res["list"]:
+            if f["site"] in pin_side and f["class"] != "detected":
+                f["class"], f["why"] = "scan_path", "between a scan pin and the codec: shifting exercises it"
+        full = ctx.path("sift_cut.full.v")
+        if os.path.isfile(full):
+            with open(full) as fh:
+                res["compression_lost"] = codec_second_opinion(F.Circuit(fh.read(), lib), res, solve, say)
+        recount(res)
     pats, resps = res.pop("patterns"), res.pop("responses")
     ppath = ctx.path("patterns_tdf.json")
     with open(ppath, "w") as fh:
         json.dump({"engine": "sift", "model": res["model"], "inputs": ins, "outputs": outs, "map": cmap.to_json(),
-                   "patterns": pats, "responses": resps, "period_ns": period, "pulses": 2}, fh)
+                   "patterns": pats, "responses": resps, "period_ns": period, "pulses": 2,
+                   **({"compress": codec} if codec else {})}, fh)
     fpath = ctx.path("sift_faults_tdf.json")
     with open(fpath, "w") as fh:
         json.dump(res, fh)

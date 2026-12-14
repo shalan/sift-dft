@@ -161,13 +161,16 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
     if cmp_:
         from . import compress
         cp = pat["compress"]
+        tdi = compress.tdi_bits(db_["jtag"]["cells"], L) if cmp_.get("tdi_fed") else {}
         st = compress.streams(chains, cp["chain_pins"], int(cp["m"]), ins, outs, pat["patterns"], pat["responses"],
-                              lfsr=compress.lfsr_of(cmp_))
+                              lfsr=compress.lfsr_of(cmp_), fixed=compress.fixed_of(cp))
         for bits, resp, x in zip(pat["patterns"], pat["responses"], st):
-            pi = "".join(bits[pos_in[f"sift_pi_{pi_k[b]}"]] for b in pis)
+            pi = "".join(bits[pos_in[f"sift_pi_{pi_k[b]}"]] if f"sift_pi_{pi_k[b]}" in pos_in
+                         else x["load"][0][tdi[b]] for b in pis)  # through the TAP: tied to a scan-in bit
             po = "".join(resp[pos_out[f"sift_po_{po_k[b]}"]] if b in po_k else "X" for b in pos)
             load = x["load"] + ([compress.mask_stream(L)] if cmp_.get("mask") else [])
-            mod.patterns.append({"load": load, "pi": pi, "po": po, "unload": x["unload"]})
+            mod.patterns.append({"load": load, "pi": pi, "po": po, "unload": x["unload"],
+                                 "unload_end": x["unload_end"]})
         return mod
     for bits, resp in zip(pat["patterns"], pat["responses"]):
         loads, unloads = [], []

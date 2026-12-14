@@ -375,7 +375,11 @@ def sift_replay(ctx):
     sim = p.get("simulator") or r["simulator"]
     isample = r["icarus_sample"] if p.get("icarus_sample") is None else p["icarus_sample"]
     # scan compression: the patterns are the scan pins' streams, replayed on the netlist itself (codec included)
-    g_tb, net_tb = (Graph.read(real, top, library(ctx)), real) if access.compressed(db_) else (g, net)
+    # (with access: jtag the TAP's test nets still cut to ports: the codec view without the codec cut)
+    g_tb, net_tb = g, net
+    if access.compressed(db_):
+        net_tb = access.view(real, top, library(ctx), db_, ctx.path("sift_access_codec.v"), codec=False)
+        g_tb = Graph.read(net_tb, top, library(ctx))
     # the deliverables, for every pattern: STIL, the testbench and its data; then replay with exactly these
     mdl = patterns.model(g_tb, db_, pat, chains, float(r.get("period") or 100))
     out_dir = ctx.path("patterns")
@@ -428,8 +432,8 @@ def sift_replay(ctx):
         if oc["failed"] or not oc["checks"]:
             failed += 1
             fails.insert(0, f"clock-control pulse test: {oc['failed']} of {oc['checks']} checks failed: {oc['fails'][:3]}")
-    tr = _transition(ctx, db_, g, net, chains, float(r.get("period") or 100), p.get("simulator") or r["simulator"],
-                     jobs, sample, isample, out_dir)
+    tr = _transition(ctx, db_, g_tb, net_tb, chains, float(r.get("period") or 100),
+                     p.get("simulator") or r["simulator"], jobs, sample, isample, out_dir)
     if tr is not None:
         tmdl = tr.pop("model", None)
         res["transition"] = tr

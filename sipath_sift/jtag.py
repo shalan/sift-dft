@@ -536,6 +536,22 @@ def scan_streams(mdl, cells: list[dict], ports, outputs: bool = True) -> dict:
             b = c["bit"]
             out.append(pt["po"][pos[b]] if outputs and c["dir"] == "output" and b in pos else "X")
         return "".join(out)
+    if getattr(mdl, "compressed", None):  # scan compression: TDI feeds the decompressor and the boundary register alike, the
+        T = mdl.L  # compactor alone feeds TDO; the inputs' cells hold the load's last bits (ATPG tied them so)
+        tdi, tdo, end = [], ["X" * T], ["X" * T]
+        for j, pt in enumerate(mdl.patterns):
+            ld = pt["load"][0]
+            want = bsr_in(pt)  # cell n-1 first: cell k holds shift T-1-k
+            bad = [c["bit"] for c in cells if c["dir"] == "input" and want[n - 1 - c["cell"]] != ld[T - 1 - c["cell"]]
+                   and c["bit"] in pis]
+            if bad:
+                raise ValueError(f"scan compression through JTAG: pattern {j}: the load's last bits do not set the "
+                                 f"inputs {bad[:4]} (a SiFT bug, please report it)")
+            tdi.append(ld)
+            tdo.append(pt["unload"][0])
+            end.append(pt.get("unload_end", pt["unload"])[0])
+        tdi.append("0" * T)  # tdo_end: each unload as if zeros load next (a run's last SDR; the codec's chains show
+        return {"length": T, "tdi": tdi, "tdo": tdo, "tdo_end": end}  # the next load before the end of a load)
     tdi, tdo = [], []
     for pt in mdl.patterns:
         s = "".join(ld[len(ld) - ch["length"]:] for ld, ch in reversed(list(zip(pt["load"], mdl.chains))))
@@ -651,7 +667,7 @@ def scan_testbench(top: str, ports, pins: dict, streams: dict, holds: dict[str, 
         ti = streams["tdi"][j] if j < first + count else "0" * T
         L.append(f"    sift_in = {lit(ti)}; sift_sdr;")
         if j > first:
-            to = streams["tdo"][j]
+            to = streams.get("tdo_end", streams["tdo"])[j] if j == first + count else streams["tdo"][j]
             L.append(f"    sift_want = {lit(to)}; sift_care = {lit(to, True)};")
             L.append("    sift_bad = 0; for (sift_k = 0; sift_k < " + str(T) + "; sift_k = sift_k + 1) "
                      "if (sift_care[sift_k] && sift_out[sift_k] !== sift_want[sift_k]) sift_bad = sift_bad + 1;")

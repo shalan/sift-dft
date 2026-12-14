@@ -539,10 +539,15 @@ def sift_stitch(ctx):
             raise ValueError("sift_stitch: chains.test_time_ms needs sift_prep's pattern estimate (run sift_prep "
                              "with the target set)")
         # headroom: the routed netlist's ATPG lands a few patterns off the prepared netlist's
-        choice = fewest_chains(ctx.session, ports, mixing, se, si, so, (db_.get("flops") or {}).get("scannable"),
+        lo, hi, shifts_of = 1, ports, None
+        if n_comp:  # the internal chains, compression.chains at most, more than the scan pins; a load is the
+            lo, hi, shifts_of = ports + 1, n_comp, codec_shifts(s, db_, ports)  # longest plus the warm-up
+        choice = fewest_chains(ctx.session, hi, mixing, se, si, so, (db_.get("flops") or {}).get("scannable"),
                                -(-est * (100 + ESTIMATE_HEADROOM_PCT) // 100), float(s["replay"]["period"]),
-                               float(target))
+                               float(target), lo=lo, shifts=shifts_of)
         choice["estimated_patterns"] = est
+        if n_comp:
+            choice["compression"] = True
         n = choice["chains"]
     max_length = s["chains"]["max_length"]
     if not max_length and n > 1:
@@ -563,22 +568,28 @@ def sift_stitch(ctx):
             raise RuntimeError("sift_stitch: " + "; ".join(bad[:5]))
         lockups = ops.insert_lockups(ctx.session, plan)
     hook = None
-    if (db_.get("jtag") or {}).get("scan"):  # the chains behind the TAP's SCAN instruction too
+    jscan = bool((db_.get("jtag") or {}).get("scan"))
+    if jscan and not n_comp:  # the chains behind the TAP's SCAN instruction too
         hook = jtag_hookup(ctx, db_, vpath)
     codec = None
     if n_comp:
         codec = insert_codec(ctx, db_, s, vpath, temp_si, temp_so)
+        flops = codec.pop("flops")
         db_["compress"] = codec
+        if jscan:  # the codec behind the TAP: TDI feeds the decompressor (and the boundary register), TDO the
+            pt = db_["ports"]  # compactor
+            hook = jtag_hookup(ctx, db_, vpath, pairs=[{"si": pt["si"][0], "so": pt["so"][0]}], cells=flops,
+                               head=db_["jtag"]["pins"]["tdi"])
     buffers = 0
     if p.get("buffer_scan_nets", True):
         m = getattr(ctx.pdk, "repair_margins", None) or {}
         port_nets = [se, *db_["ports"]["si"], *db_["ports"]["so"]] + ([hook["net_se"]] if hook and not virtual
                                                                         else [])
         port_nets += [db_["ports"]["mask"]] if codec and db_["ports"].get("mask") else []
-        if codec and codec.get("lfsr"):  # each LFSR stage feeds phase shifters at chain heads across the block
-            port_nets += [f"{compress.PREFIX}df_{i}_q" for i in range(int(codec["lfsr"]["bits"]))]
         if virtual:  # the ports are disconnected: the nets they were on
             port_nets = list(dict.fromkeys(hook["nets"][x] for x in port_nets if x in hook["nets"]))
+        if codec and codec.get("lfsr"):  # each LFSR stage feeds phase shifters at chain heads across the block
+            port_nets += [f"{compress.PREFIX}df_{i}_q" for i in range(int(codec["lfsr"]["bits"]))]
         buffers = ops.repair_port_nets(ctx.session, port_nets, float(p.get("scan_max_wire") or 400.0),
                                        m.get("slew", 0), m.get("cap", 0))
     ops.write_verilog(ctx.session, vpath)
@@ -657,12 +668,17 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
     mask = db_["ports"].get("mask")
     clocks = db_["constraints"].get("clocks") or []
     tails = {}  # the pin driving each chain's scan-out (the temporary port joined whatever net it is on): the
-    for c in used:  # compactor reads that net
+    flops: list[str] = []  # compactor reads that net
+    longest = 0
+    for c in used:
         tr = trace_chain(g, temp_si[c], set(temp_so))
         if tr["error"]:
             raise RuntimeError(f"sift_stitch: {tr['error']}")
         last = tr["cells"][-1]
         tails[c] = access.driver(g, temp_so[c]) or [last, g.cell(last).scan_pins["so"]]
+        flops += tr["cells"]
+        longest = max(longest, len(tr["cells"]))
+    jscan = bool((db_.get("jtag") or {}).get("scan"))
     cs = s["compression"]
     plan = None
     if (cs.get("decompressor") or "lfsr") == "lfsr":
@@ -671,6 +687,8 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
         bits = int(cs.get("lfsr_bits") or 24)
         plan = compress.lfsr_plan(bits, m, len(used), int(ctx.params.get("seed") or 1))
         plan["warmup"] = compress.default_warmup(bits, m) if cs.get("warmup") is None else int(cs["warmup"])
+        if jscan:  # TDI feeds the boundary register too: a load must be at least as long, its last bits the inputs
+            plan["warmup"] = max(plan["warmup"], len(db_["jtag"]["cells"]) - longest)
     if mask:
         L = max(len(trace_chain(g, temp_si[c], set(temp_so))["cells"]) for c in used)
         L += plan["warmup"] if plan else 0
@@ -682,9 +700,16 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
             raise RuntimeError("sift_stitch: compression.x_mask needs a clock port for the mask registers")
     avoid = dont_use(ctx.pdk, ctx.design)
     cells = compress.tcl_cells(compress.find_cells(lib, avoid, bool(mask), bool(plan)))
+    occ_ = db_.get("occ")
+    # the codec's flops shift with the chains: with clock control on its first domain's output (the slow clock
+    # while shifting; the at-speed pulses clear the LFSR in a transition capture), else the first clock port
+    clock = occ_["domains"][0]["out"] if occ_ else (clocks[0] if clocks else None)
+    if jscan and not occ_ and clock:  # under SCAN the core's clock is the TAP's TCK through a mux: the net the
+        clock = flop_clock_net(g, flops[0]) or clock  # chains' flops are on
+    two = bool(occ_) or bool(s["atpg"].get("transition"))  # two capture pulses: the mask register must hold
     added = ops.insert_codec(ctx.session, [(c, pins[c]) for c in used], temp_si, temp_so, db_["ports"]["si"],
                              db_["ports"]["so"], db_["ports"]["se"], cells, compress.PREFIX, mask,
-                             clocks[0] if clocks else None, plan)
+                             clock, plan, mask_hold=bool(mask) and two, out_buffer=jscan)
     ops.write_verilog(ctx.session, vpath)
     g = Graph.read(vpath, ctx.design.top, lib)
     rec = {**{temp_si[c]: access.sinks(g, f"{compress.PREFIX}h_{c}") for c in used},
@@ -696,8 +721,17 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
         plan["taps_of"] = {temp_si[c]: plan["taps"][e] for e, c in enumerate(used)}
     return {"chains": len(used), "si": [temp_si[c] for c in used], "so": [temp_so[c] for c in used],
             "pin_of": {temp_si[c]: pins[c] for c in used}, "mask": mask,
-            "clock": clocks[0] if (mask or plan) else None, "cells": cells, "added": added, "pins": rec,
-            "decompressor": "lfsr" if plan else "broadcast", **({"lfsr": plan} if plan else {})}
+            "clock": clock if (mask or plan) else None, "cells": cells, "added": added, "pins": rec,
+            "decompressor": "lfsr" if plan else "broadcast", **({"lfsr": plan} if plan else {}),
+            **({"tdi_fed": True} if jscan else {}), "flops": flops}
+
+
+def flop_clock_net(g: Graph, inst: str) -> str | None:
+    """The net on a flop's clock pin."""
+    from sipath.liberty import parse_function
+    tree = parse_function(g.cell(inst).seq.clock)
+    leaf = tree[1] if tree[0] == "not" else tree
+    return g.insts[inst].conns.get(leaf[1]) if leaf[0] == "var" else None
 
 
 def read_view(path: str, top: str, lib, db_: dict) -> Graph:
@@ -706,21 +740,27 @@ def read_view(path: str, top: str, lib, db_: dict) -> Graph:
     return Graph.read(access.view(path, top, lib, db_, path[:-2] + ".access.v"), top, lib)
 
 
-def jtag_hookup(ctx, db_: dict, vpath: str) -> dict:
+def jtag_hookup(ctx, db_: dict, vpath: str, pairs: list[dict] | None = None, cells: list[str] | None = None,
+                head: str | None = None) -> dict:
     """Put the stitched chains behind the TAP (ops.jtag_hookup): rising-edge scan flops only, chains in port order
-    after the boundary register."""
+    after the boundary register. With scan compression: ``pairs`` the scan pins [{si, so}] (the codec's), ``cells``
+    the internal chains' flops, ``head`` the TDI pin: the codec's scan-in is fed from TDI, beside the boundary
+    register, not after it (the LFSR would take in the boundary register's old bits)."""
     from sipath.synth import dont_use
     lib = library(ctx)
     ops.write_verilog(ctx.session, vpath)
     g = Graph.read(vpath, ctx.design.top, lib)
-    chains, problems = trace_all(g, db_)
-    if problems["errors"]:
-        raise RuntimeError("sift_stitch: " + "; ".join(problems["errors"][:5]))
+    if pairs is None:
+        chains, problems = trace_all(g, db_)
+        if problems["errors"]:
+            raise RuntimeError("sift_stitch: " + "; ".join(problems["errors"][:5]))
+        pairs = [{"si": ch["si"], "so": ch["so"]} for ch in chains]
+        cells = [x for ch in chains for x in ch["cells"]]
     clocks = set(db_["constraints"].get("clocks") or [])
     holds = {p: v for p, v in (db_["constraints"].get("hold") or {}).items() if p not in clocks}
     holds[db_["ports"]["se"]] = 1
     vals = drc.propagate(g, holds)
-    falling = [x for ch in chains for x in ch["cells"] if flop_clock(g, x, vals)["trailing"]]
+    falling = [x for x in cells or [] if flop_clock(g, x, vals)["trailing"]]
     if falling:
         raise RuntimeError(f"sift_stitch: the chains through JTAG (extensions.sift.access: both) need rising-edge "
                            f"scan flops; {len(falling)} capture on the falling edge, e.g. {falling[:3]} (use direct)")
@@ -738,16 +778,20 @@ def jtag_hookup(ctx, db_: dict, vpath: str) -> dict:
         b = lib.find("a", ["a"], avoid)
         orc = (b[0], {"a": b[1]["a"], "b": None}, b[2]) if b else None
     hook = ops.jtag_hookup(
-        ctx.session, [{"si": ch["si"], "so": ch["so"]} for ch in chains], db_["jtag"]["pins"]["tck"],
+        ctx.session, pairs, db_["jtag"]["pins"]["tck"],
         db_["ports"]["se"], jtag.SCAN_RET,
         {"master": mx[0].name, "a0": mx[1]["a"], "a1": mx[1]["b"], "s": mx[1]["s"], "x": mx[2]},
         {"master": la[0].name, "en": la[1], "d": la[2], "q": la[3]},
         {"master": orc[0].name, "a": orc[1]["a"], "b": orc[1]["b"], "x": orc[2]}, jtag.SCAN_PREFIX, internal,
-        db_["ports"]["si"], db_["ports"]["so"])
+        [] if head else db_["ports"]["si"], [] if head else db_["ports"]["so"], head=head)
     if internal is not None:  # what the access view reconnects: the stitched netlist's pins, before the hookup
         hook["pins"] = {**{x: access.sinks(g, x) for x in [db_["ports"]["se"], *db_["ports"]["si"]]
                            if x in g.port_dir},
                         **{x: d for x in db_["ports"]["so"] if x in g.port_dir and (d := access.driver(g, x))}}
+        if head and db_.get("compress"):  # the codec's output buffer drives each scan-out (behind the TAP): the
+            buf = db_["compress"]["cells"]["buf"]["x"]  # port is its output, not the XOR tree's root before it
+            hook["pins"].update({x: [f"{compress.PREFIX}bo_{k}", buf] for k, x in enumerate(db_["ports"]["so"])
+                                 if f"{compress.PREFIX}bo_{k}" in g.insts})
     return hook
 
 
@@ -809,9 +853,10 @@ ESTIMATE_HEADROOM_PCT = 10  # chains are chosen for 10 % more patterns than sift
 
 
 def fewest_chains(session, ports: int, mixing: str, se: str, si: str, so: str, flops, patterns: int,
-                  period_ns: float, target_ms: float) -> dict:
-    """The fewest chains (at most ``ports``) whose estimated test time meets ``target_ms``, else ``ports``:
-    {chains, length, estimate_ms, target_ms, met, patterns}. The time falls as chains are added: searched."""
+                  period_ns: float, target_ms: float, lo: int = 1, shifts=None) -> dict:
+    """The fewest chains (``lo`` to ``ports``) whose estimated test time meets ``target_ms``, else ``ports``:
+    {chains, length, estimate_ms, target_ms, met, patterns}. The time falls as chains are added: searched.
+    ``shifts``: shifts per load for a longest chain (scan compression: plus the LFSR's warm-up)."""
     def at(n):
         try:
             length = chain_length(session, n, mixing, se, si, so, flops) if n > 1 else None
@@ -822,8 +867,8 @@ def fewest_chains(session, ports: int, mixing: str, se: str, si: str, so: str, f
             ops.dft_config(session, 1, mixing, se, si, so, None, report=False)
             if ops.planned_chains(session) > 1:
                 return None
-        return length, test_time(patterns, length, period_ns)
-    lo, hi, best = 1, ports, None
+        return length, test_time(patterns, shifts(length) if shifts else length, period_ns)
+    hi, best = ports, None
     top = at(ports)
     if top is None:
         raise ValueError(f"sift_stitch: {ports} chains are fewer than the clock domains under {mixing}")
@@ -839,6 +884,18 @@ def fewest_chains(session, ports: int, mixing: str, se: str, si: str, so: str, f
     n, length, ms = best
     return {"chains": n, "length": length, "estimate_ms": round(ms, 3), "target_ms": target_ms,
             "met": ms <= target_ms, "patterns": patterns}
+
+
+def codec_shifts(s: dict, db_: dict, m: int):
+    """Shifts per load for a longest internal chain, as insert_codec will make them: the LFSR's warm-up added, and
+    through the TAP at least the boundary register's length."""
+    cs = s["compression"]
+    if (cs.get("decompressor") or "lfsr") != "lfsr":
+        return lambda L: L
+    bits = int(cs.get("lfsr_bits") or 24)
+    w = compress.default_warmup(bits, m) if cs.get("warmup") is None else int(cs["warmup"])
+    nb = len((db_.get("jtag") or {}).get("cells") or []) if (db_.get("jtag") or {}).get("scan") else 0
+    return lambda L: max(L + w, nb)
 
 
 def chain_length(session, n: int, mixing: str, se: str, si: str, so: str, flops: int | None) -> int:

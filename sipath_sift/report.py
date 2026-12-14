@@ -150,8 +150,8 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                 "; decompressor: broadcast") + f"; codec {len(cmp_.get('added') or [])} cells"
         det += f", X-masking through {cmp_['mask']}" if cmp_.get("mask") else ""
         if lost is not None:
-            det += (f"; {lost} fault(s) lost to compression (testable without it, counted as missed)" if lost
-                    else "; no fault lost to compression")
+            det += (f"; {lost} stuck-at fault(s) lost to compression (testable without it, counted as missed)" if lost
+                    else "; no stuck-at fault lost to compression")
         items.append(("scan compression", "reported", det))
     st, det, r = _check(signoff, "sift_equiv")
     if r.get("pass"):
@@ -211,7 +211,10 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
             cl = t["classes"]
             det = (f"test coverage {t['test_coverage_pct']} % of {t['faults']} faults on cell pins, launch-on-capture "
                    f"at {_f(t['period_ns'])} ns, {sum(cl[x] for x in TDF_EXCLUDED)} untestable or excluded, "
-                   f"{cl['undetected'] + cl['aborted']} missed, {t['patterns']} patterns")
+                   f"{cl['undetected'] + cl['aborted']} missed, {t['patterns']} patterns"
+                   + (f"; {t['compression_lost']} of the missed faults lost to compression (testable without it)"
+                      if t.get("compression_lost") else "; no transition fault lost to compression"
+                      if "compression_lost" in t else ""))
             if min_transition is None:
                 items.append(("transition coverage", "reported", det + "; no minimum set "
                               "(extensions.sift.atpg.transition_min_coverage)"))
@@ -303,7 +306,8 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
         items.append(("test time", "passed" if ok else "failed",
                       f"{vol['time_ms']} ms with {vol['chains']} chain(s) of up to {vol['shift_length']} "
                       f"(target {tgt['target_ms']:g} ms; chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
-                      f"{tgt['estimate_ms']} ms" + ("" if tgt["met"] else "; no chain count up to chains.max met it")
+                      f"{tgt['estimate_ms']} ms" + ("" if tgt["met"] else "; no chain count up to "
+                                                     f"{'compression.chains' if tgt.get('compression') else 'chains.max'} met it")
                       + ")"))
     # replay
     if not replay:

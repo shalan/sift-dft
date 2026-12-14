@@ -193,12 +193,14 @@ def settings(design) -> dict:
         if n_in <= ports:
             raise ValueError(f"extensions.sift.compression.chains: {n_in} internal chains behind {ports} scan pin(s) "
                              "(chains.max) is no compression: use more chains than pins")
-        why = [w for w, bad in (("access: direct", s["access"] != "direct"),
-                                ("at_speed.mode: external", s["at_speed"]["mode"] != "external"),
-                                ("no atpg.transition", bool(s["atpg"]["transition"])),
-                                ("no chains.test_time_ms", bool(s["chains"]["test_time_ms"]))) if bad]
-        if why:
-            raise ValueError(f"extensions.sift.compression works with {', '.join(why)} for now")
+        if s["access"] != "direct":  # through the TAP: TDI feeds the decompressor, the compactor feeds TDO
+            bad = [w for w, b in (("chains.max: 1 (one scan pin pair: TDI and TDO)", ports != 1),
+                                  ("decompressor: lfsr", (s["compression"]["decompressor"] or "lfsr") != "lfsr"),
+                                  ("no x_mask (the TAP does not drive the mask pin)", bool(s["compression"]["x_mask"])))
+                   if b]
+            if bad:
+                raise ValueError(f"extensions.sift.compression with access: {s['access']} needs "
+                                 f"{', '.join(bad)}")
         if (s["compression"]["decompressor"] or "lfsr") == "lfsr":
             from .compress import POLYS
             bits = int(s["compression"]["lfsr_bits"] or 24)
