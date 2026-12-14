@@ -1,7 +1,7 @@
 # sipath issues found while building SiFT
 
-Filed on 2026-12-10 as shalan/sipath#157 to #161, #190, #194 and #195 (all but #190 fixed in sipath as of
-2026-12-11; each section says by which pull request). Items 9 to 12 filed on 2026-12-11 as #219 to #222.
+Filed on 2026-12-10 as shalan/sipath#157 to shalan/sipath#161, shalan/sipath#190, shalan/sipath#194 and shalan/sipath#195 (all but shalan/sipath#190 fixed in sipath as of
+2026-12-11; each section says by which pull request). Items 9 to 12 filed on 2026-12-11 as shalan/sipath#219 to shalan/sipath#222.
 
 Ordered by how much they cost a plugin author or a user today.
 
@@ -113,7 +113,7 @@ techmap to the PDK's cells), or say in the error that latches are not supported 
 
 **Status:** fixed by [#211](https://github.com/shalan/sipath/pull/211).
 
-**Seen on:** `examples/rtl/dftbad.v` with `sky130_fd_sc_hd__dlxtp_1` instantiated (the workaround for #194).
+**Seen on:** `examples/rtl/dftbad.v` with `sky130_fd_sc_hd__dlxtp_1` instantiated (the workaround for shalan/sipath#194).
 
 **What happens:** synthesis itself succeeds, but the clock check fails: "Module `\sky130_fd_sc_hd__dlxtp_1'
 referenced in module `\dftbad' ... is not part of the design", so the step fails unless `equiv: off`.

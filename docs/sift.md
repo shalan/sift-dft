@@ -32,15 +32,20 @@ A run with SiFT gives you, besides sipath's usual results:
 
 ## Install
 
-SiFT is a separate package in sipath's repository (`plugins/sift`, distribution
-`sipath-sift`). From the repository root:
+SiFT is a separate package (distribution `sipath-sift`) on top of
+[sipath](https://github.com/shalan/sipath). Install sipath first (its README
+covers the PDK and tools), then SiFT:
 
 ```bash
-python3 -m pip install -e . -e plugins/sift
+git clone https://github.com/shalan/sipath && python3 -m pip install -e sipath ciel
 ```
 
 ```bash
-docker build -t sipath-sift-tools:0.1.0 plugins/sift/docker
+git clone https://github.com/shalan/sift-dft && python3 -m pip install -e sift-dft
+```
+
+```bash
+cd sift-dft && docker build -t sipath-sift-tools:0.1.0 docker
 ```
 
 The image is sipath's locked tools image plus Quaigh, the ATPG engine. sipath
@@ -48,7 +53,7 @@ uses it when it runs tools in Docker; `$SIFT_TOOLS_IMAGE` names another. With
 native tools, `quaigh` must be on `PATH`. Then run an example:
 
 ```bash
-python3 -m sipath run plugins/sift/examples/gcd8_sift.yaml runs/gcd8_sift -v
+python3 -m sipath run examples/gcd8_sift.yaml runs/gcd8_sift -v
 ```
 
 `-v` prints SiFT's verdict line (`DFT PASSED; ...`) at the end. The examples:

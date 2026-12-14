@@ -10,9 +10,8 @@ plugin that adds design for test to sipath's RTL-to-GDS flow:
 - three signoff checks: chains, equivalence and test-mode timing;
 - files for a tester: STIL, a Verilog testbench, SVF and BSDL.
 
-It lives in sipath's repository as its own package (`plugins/sift`,
-distribution `sipath-sift`). sipath does not depend on it, and it brings its own
-tools image.
+It is a separate package (distribution `sipath-sift`) that depends on sipath;
+sipath does not depend on it. It brings its own tools image.
 
 - **[User guide](docs/sift.md)**: setup, configuration, JTAG and OpenFrame,
   outputs, troubleshooting and limits.
@@ -23,17 +22,22 @@ tools image.
 ## Quick start
 
 ```bash
-# from the repository root
-python3 -m pip install -e . -e plugins/sift
+git clone https://github.com/shalan/sipath && python3 -m pip install -e sipath ciel
 ```
 
 ```bash
-docker build -t sipath-sift-tools:0.1.0 plugins/sift/docker   # sipath's locked image + Quaigh
+git clone https://github.com/shalan/sift-dft && python3 -m pip install -e sift-dft
 ```
 
 ```bash
-python3 -m sipath run plugins/sift/examples/gcd8_sift.yaml runs/gcd8_sift -v
+cd sift-dft && docker build -t sipath-sift-tools:0.1.0 docker   # sipath's locked image + Quaigh
 ```
+
+```bash
+python3 -m sipath run examples/gcd8_sift.yaml runs/gcd8_sift -v
+```
+
+See sipath's README for its PDK and tools setup (`python3 -m sipath install-pdk`).
 
 A design file loads the plugin, configures it under `extensions.sift`, and
 places SiFT's steps in its flow (see [the guide](docs/sift.md#add-sift-to-a-design)):
@@ -104,7 +108,7 @@ compactor ([scan compression](docs/sift.md#scan-compression)). See
 ## Tests
 
 ```bash
-python3 -m unittest discover plugins/sift/tests      # no tools, a few seconds
+python3 -m unittest discover tests                   # no tools, a few seconds
 ```
 
 ```bash

@@ -1,13 +1,13 @@
 # gcd8 with SiFT: sipath's RTL example with scan, ATPG and pattern replay.
-#   python3 -m sipath run plugins/sift/examples/gcd8_sift.yaml runs/gcd8_sift   (from the repository root)
+#   python3 -m sipath run examples/gcd8_sift.yaml runs/gcd8_sift   (from this repository's root)
 # rst_n is an asynchronous reset driven by an input: sift_prep holds it at 1
 # during test. One chain; the scan ports are added by sift_prep.
 name: gcd8_sift
 top: gcd8
 mode: macro
 pdk: sky130A
-rtl: [../../../sipath/examples/rtl/gcd8.v]   # sipath's own gcd8
-sdc: ../../../sipath/examples/rtl/gcd8.sdc
+rtl: [rtl/gcd8.v]   # sipath's gcd8 example
+sdc: rtl/gcd8.sdc
 core_utilization: 0.35
 core_margin: 6.0
 is_core: false

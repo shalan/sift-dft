@@ -1,6 +1,6 @@
 # dftbad with SiFT: the design rules and their test-mode fixes on a design that needs every one of them
 # (rtl/dftbad.v). sift_prep adds the logic; sift_equiv proves it changes nothing with test_mode at 0.
-#   python3 -m sipath run plugins/sift/examples/dftbad_sift.yaml runs/dftbad_sift   (from the repository root)
+#   python3 -m sipath run examples/dftbad_sift.yaml runs/dftbad_sift   (from this repository's root)
 name: dftbad_sift
 top: dftbad
 mode: macro

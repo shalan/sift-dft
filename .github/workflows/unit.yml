@@ -1,0 +1,36 @@
+# Unit tests on every push and pull request: no OpenROAD, no PDK tree, no Quaigh, seconds.
+# SiFT is a sipath plugin, so sipath (main) is installed first.
+name: unit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"  # weekly: catch sipath changes that break the plugin
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install sipath and SiFT
+        run: |
+          python -m pip install "sipath @ git+https://github.com/shalan/sipath@main"
+          python -m pip install -e .
+      - name: Unit tests
+        run: python -m unittest discover -v tests
+      - name: Reference docs are current
+        run: |
+          python -m sipath_sift docs
+          git diff --exit-code docs/reference.md

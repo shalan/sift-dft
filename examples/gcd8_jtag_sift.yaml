@@ -5,13 +5,13 @@
 # writes patterns/gcd8.svf and replays patterns through the TAP pins alone.
 # trst_n is held low during scan test through the ports. Under SCAN the core's clock
 # comes from a mux, so the clock tree starts at its output (clock_nets).
-#   python3 -m sipath run plugins/sift/examples/gcd8_jtag_sift.yaml runs/gcd8_jtag   (from the repository root)
+#   python3 -m sipath run examples/gcd8_jtag_sift.yaml runs/gcd8_jtag   (from this repository's root)
 name: gcd8_jtag_sift
 top: gcd8
 mode: macro
 pdk: sky130A
-rtl: [../../../sipath/examples/rtl/gcd8.v]   # sipath's own gcd8
-sdc: ../../../sipath/examples/rtl/gcd8.sdc
+rtl: [rtl/gcd8.v]   # sipath's gcd8 example
+sdc: rtl/gcd8.sdc
 core_utilization: 0.35
 core_margin: 6.0
 is_core: false
