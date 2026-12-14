@@ -117,7 +117,8 @@ def sift_atpg(ctx):
         holds.setdefault(clk, 0)
     codec = None
     if db_.get("compress"):  # the codec folded into the test view: ATPG gives the scan pins' bits
-        codec = {"chains": db_["chains"], "pins": db_["compress"]["chain_pins"], "m": len(db_["ports"]["si"])}
+        codec = {"chains": db_["chains"], "pins": db_["compress"]["chain_pins"], "m": len(db_["ports"]["si"]),
+                 "lfsr": compress.lfsr_of(db_["compress"])}
     cmap, blif, tv, log, t_atpg = run_atpg(ctx, g, order, holds, db_["constraints"].get("mask_outputs") or [],
                                            db_["constraints"].get("clocks") or [], liberty_files(ctx)[0],
                                            int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"), codec=codec)
@@ -139,6 +140,9 @@ def sift_atpg(ctx):
                 "network": dict(zip(("inputs", "outputs", "gates", "faults", "unique_faults"),
                                     map(int, netw.groups()))) if netw else None}
     fr = None
+    top_up = s["atpg"].get("top_up")
+    if top_up is None:  # by default with a decompressor, where Quaigh misses faults SAT finds tests for
+        top_up = (db_.get("compress") or {}).get("decompressor") == "lfsr"
     if s["atpg"].get("faults", True) and pats:
         t0 = time.time()
         fr = faults.grade(ctx, lib, g, order, cmap.held, db_["ports"]["se"], cmap.masked, ins, pats,
@@ -147,7 +151,19 @@ def sift_atpg(ctx):
                           compaction=bool(s["atpg"].get("compact", True)),
                           pin_side=compress.pin_side(g, list(db_["ports"]["si"]) + ([db_["ports"]["mask"]]
                                                      if db_["ports"].get("mask") else []), db_["ports"]["so"])
-                          if codec else ())
+                          if codec else (), top_up=bool(top_up), seed=int(ctx.params.get("seed") or 1))
+        added = fr.pop("added", None)
+        if added:  # the top-up's patterns: their responses from Quaigh's simulator, like the others
+            tv = ctx.path("quaigh_topup.patterns")
+            with open(tv, "w") as fh:
+                fh.write("* Test pattern file\n* Quaigh's patterns, then SiFT's SAT top-up\n")
+                fh.writelines(f"{j + 1}: {p}\n" for j, p in enumerate(pats + added))
+            resp = ctx.path("quaigh_topup.responses")
+            run_tool(ctx, ["quaigh", "simulate", "-i", tv, "-o", resp, blif], ctx.path("quaigh_topup_sim.log"),
+                     image=image)
+            pats, resps = read_patterns(tv), read_patterns(resp)
+            if len(pats) != len(resps):
+                raise RuntimeError(f"Quaigh simulated {len(resps)} of {len(pats)} patterns")
         fr["seconds"] = round(time.time() - t0, 1)
         keep = fr.pop("keep", None)
         if keep is not None:
@@ -165,7 +181,8 @@ def sift_atpg(ctx):
                    "trailing": len(cmap.trailing) if len(cmap.trailing) < len(order) else 0}
     if codec:
         db_["atpg"]["compression"] = {"chains": len(db_["chains"]), "scan_pins": codec["m"],
-                                      "shift_length": max(ch["length"] for ch in db_["chains"]),
+                                      "shift_length": compress.shifts(db_["chains"], codec["lfsr"]),
+                                      "decompressor": "lfsr" if codec["lfsr"] else "broadcast",
                                       **({"lost": fr["compression_lost"]} if fr and "compression_lost" in fr else {})}
     if fr:
         db_["atpg"]["faults"] = fr

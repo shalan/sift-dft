@@ -141,9 +141,13 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
         L = max((c["length"] for c in chains), default=0)
         flat = -(-sum(c["length"] for c in chains) // m) if chains else 0
         lost = ((db_.get("atpg") or {}).get("compression") or {}).get("lost")
-        det = (f"{len(chains)} internal chains behind {m} scan-in and {m} scan-out pin(s): {L} shifts per load, "
-               f"{flat} with the same pins and no codec ({flat / L:.1f}x)" if L else "no chains")
-        det += f"; codec {len(cmp_.get('added') or [])} cells"
+        lf = cmp_.get("lfsr")
+        S = L + (int(lf["warmup"]) if lf else 0)
+        det = (f"{len(chains)} internal chains behind {m} scan-in and {m} scan-out pin(s): {S} shifts per load"
+               + (f" ({L} + {lf['warmup']} of LFSR warm-up)" if lf else "")
+               + f", {flat} with the same pins and no codec ({flat / S:.1f}x)" if L else "no chains")
+        det += (f"; decompressor: a {lf['bits']}-bit LFSR and phase shifter" if lf else
+                "; decompressor: broadcast") + f"; codec {len(cmp_.get('added') or [])} cells"
         det += f", X-masking through {cmp_['mask']}" if cmp_.get("mask") else ""
         if lost is not None:
             det += (f"; {lost} fault(s) lost to compression (testable without it, counted as missed)" if lost
@@ -189,6 +193,8 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                    f"{sum(cl[x] for x in UNTESTABLE)} untestable, {cl['undetected'] + cl['aborted']} missed, "
                    f"{atpg['patterns']} patterns" +
                    (f" (compacted from {fr['compaction']['before']})" if fr.get("compaction") else "") +
+                   (f"; SAT top-up: {fr['top_up']['patterns']} pattern(s) for faults Quaigh missed, "
+                    f"{fr['top_up']['detected']} more detected" if fr.get("top_up") else "") +
                    f"; Quaigh: {det}")
         judged = fr["test_coverage_pct"] if fr else cov["coverage_pct"]
         if min_coverage is None:

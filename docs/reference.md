@@ -67,6 +67,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `faults` | bool | true | grade every stuck-at fault on the cell pins of the test view and say why each undetected one is not (sift_faults.json, the report's Faults section); default true |
 | `sat_conflicts` | int | 100000 | ABC's conflict limit per fault proof (redundant or missed); default 100000 |
 | `compact` | bool | true | keep only the patterns needed to detect every fault the whole set detects (with faults); default true |
+| `top_up` | bool | – | after Quaigh, one SAT pattern (ABC) for each fault the grading proves testable but no pattern detects, then grade and compact again (with faults); default true with compression.decompressor: lfsr, else false |
 | `transition` | bool | false | also make launch-on-capture transition-fault patterns (patterns_tdf.json, sift_faults_tdf.json; two clock pulses at the functional period after each load, see at_speed); default false |
 | `transition_min_coverage` | number | – | fail sift_atpg below this transition test coverage (%) |
 | `transition_random` | int | 8 | at most this many batches of 1,024 random transition patterns before SAT; default 8 |
@@ -96,7 +97,10 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 
 | key | type | default | description |
 |---|---|---|---|
-| `chains` | int | – | internal scan chains behind the chains.max scan-in and scan-out pins: chain c is fed by scan-in pin c mod chains.max (broadcast) and XORed into scan-out pin c mod chains.max (compactor); 0 or unset: no compression |
+| `chains` | int | – | internal scan chains behind the chains.max scan-in and scan-out pins, fed by the decompressor and XORed into scan-out pin c mod chains.max (compactor); 0 or unset: no compression |
+| `decompressor` | str | lfsr | lfsr: the scan-in pins feed an LFSR whose phase shifter feeds the chains (each load starts with warmup shifts); broadcast: chain c is fed by scan-in pin c mod chains.max; default lfsr (one of: lfsr, broadcast) |
+| `lfsr_bits` | int | 24 | decompressor lfsr: the LFSR's stages (8, 12, 16, 20, 24, 28, 32, 40, 48 or 64); default 24 |
+| `warmup` | int | – | decompressor lfsr: shifts at the start of each load before the chains' bits depend on every pin (so the load is this much longer than the longest chain); default lfsr_bits / (1.5 x chains.max), rounded up |
 | `x_mask` | bool | false | a mask bit per internal chain, loaded with each pattern through pins.mask, that takes the chain out of its compactor while the response is unloaded (for unknown values; SiFT's patterns have none, so every mask bit is 0); default false |
 
 ### extensions.sift.timing

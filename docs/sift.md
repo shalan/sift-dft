@@ -207,8 +207,24 @@ extensions:
 `sift_stitch` stitches `compression.chains` internal chains and adds a codec
 between them and the `chains.max` scan pins:
 
-- **Broadcast.** Scan-in pin `k` feeds every chain `c` with `c mod chains.max = k`
-  (through a buffer `sift_cmp_bi_<c>`). Chains on one pin load the same bits.
+- **Decompressor** (`compression.decompressor`):
+  - `lfsr` (the default). The scan-in pins feed an LFSR of
+    `compression.lfsr_bits` stages (default 24; a primitive polynomial, so it
+    runs through every nonzero state). Pin `k` is XORed into stage
+    `round(k × bits / chains.max)`. A phase shifter feeds each chain the XOR of
+    three stages, a different three for each chain. The LFSR runs on the scan
+    clock, and every stage's D is ANDed with scan enable: capture clears it, so
+    every load starts from 0 and depends only on that load's pin bits. A load
+    takes `compression.warmup` more shifts than the longest chain (default
+    `lfsr_bits / (1.5 × chains.max)`, rounded up: 8 for 24 bits on 2 pins), so
+    that the first bits the chains keep already depend on many pin bits. Cells:
+    `sift_cmp_df_*` (stages), `sift_cmp_dg_*` (the ANDs), `sift_cmp_dx_*`
+    (feedback), `sift_cmp_di_*` (injection), `sift_cmp_dp_*` (phase shifter).
+    The register powers up unknown, so the STIL and the testbench give one
+    clock with scan enable low before the first load.
+  - `broadcast`. Scan-in pin `k` feeds every chain `c` with
+    `c mod chains.max = k` (through a buffer `sift_cmp_bi_<c>`). Chains on one
+    pin load the same bits.
 - **XOR compactor.** Scan-out pin `k` is the XOR of those chains' scan-outs
   (a balanced tree of `sift_cmp_x_*` gates).
 - **X-masking** (`compression.x_mask: true`, off by default). Each chain gets
@@ -217,31 +233,45 @@ between them and the `chains.max` scan pins:
   pattern's response unloads. Shifting them needs at least one shift per
   chain, so the longest chain must be at least as long as the chain count.
 
-A load takes as many shifts as the longest internal chain, so a codec with
-`compression.chains` = 10 × `chains.max` shifts about ten times fewer cycles
-per pattern.
+A load takes as many shifts as the longest internal chain (plus the LFSR's
+warm-up), so a codec with `compression.chains` = 10 × `chains.max` shifts
+about ten times fewer cycles per pattern.
 
 **What ATPG sees.** The chains, the checks and the equivalence proof see the
 internal chains on ports of their own (`sift_cmp_si_<c>`, `sift_cmp_so_<c>`).
 ATPG runs on the test view with the codec folded in: one input per scan-in pin
 and shift, one output per scan-out pin and shift (the XOR of what the chains
-show). Its patterns are already the pin streams. The STIL and the testbench
+show). With the LFSR every cell's pseudo-input is the XOR of the pin inputs
+that reach it (the LFSR is linear: SiFT runs it once on symbols to find them).
+Its patterns are already the pin streams. The STIL and the testbench
 shift those streams through the pins, and `sift_replay` replays them on the
 routed netlist itself, codec included.
 
-**What it costs.** Chains on one pin cannot load independent values, and the
-XOR can hide two fault effects that cancel. SiFT proves each fault the
+**What it costs.** The pins carry fewer bits than the chains hold, so not every
+set of cell values can be loaded: with broadcast, chains on one pin always hold
+the same bits; with the LFSR, a pattern can set about as many cells as the
+load has pin bits, any of them. And the XOR can hide two fault effects that
+cancel. SiFT proves each fault the
 compressed view leaves untestable again without the codec. A fault testable
 there counts as *missed*, not untestable, and the report's "scan compression"
 line gives the count. Buffers and inverters on the codec's shift paths (repair
 buffers between the scan pins and the codec, between the broadcast buffers and
 the chain heads, and inside the compactor) count as found by the chain test.
 
-**How far it goes.** On picorv32, 20 chains on 2 pins cut the test data 9.4×
-for 0.45 pp of test coverage, and 40 chains 12.4× for 1.70 pp (see Results).
-The data cut is smaller than the cut in shift cycles because the primary inputs
-and outputs, about 408 bits per pattern there, are not compressed. Broadcast
-scan-ins lose coverage quickly as more chains share a pin.
+**SAT top-up** (`atpg.top_up`, on by default with the LFSR). The LFSR's view
+is many XORs deep, and Quaigh gives up on faults that SAT can still test. The
+fault grading proves every fault Quaigh missed with ABC, and with top-up it
+keeps the input ABC found for each testable one as a new pattern. Compaction
+then runs over Quaigh's patterns and these together.
+
+**How far it goes.** On picorv32, 40 chains on 2 pins behind a 24-bit LFSR
+cut the test data 11.3× and the test time 31× with no coverage lost: 99.98 %,
+as without compression (see Results). Broadcast scan-ins lose coverage quickly
+as more chains share a pin: 0.45 pp at 20 chains (9.4× less data), 1.70 pp at
+40 (12.4×). The data cut is smaller than the cut in shift cycles because the
+primary inputs and outputs, about 408 bits per pattern there, are not
+compressed, and every unload is compared for all its shifts (the last 8 also
+check the decompressor itself).
 
 **Why X-masking is off by default.** SiFT's test view has no unknown values:
 every flop is scanned or held in clear or preset, and macro outputs are blocked.
@@ -793,6 +823,8 @@ nets cut into ports), so the TAP's side is checked by that replay.
 | `at_speed.mode: occ works with access: direct or jtag, not both, for now` | Use `access: jtag` (the TAP's SCAN_AS) or `direct`. |
 | `compression.chains: N internal chains behind M scan pin(s) ... is no compression` | Set `compression.chains` above `chains.max`. |
 | `extensions.sift.compression works with access: direct ...` | Compression needs direct scan pins, stuck-at patterns only, and no test-time target for now. |
+| `compression.lfsr_bits: N stages for M scan pins` | The LFSR needs a stage per scan-in pin: more bits, or fewer pins. |
+| `compression.decompressor lfsr needs a clock port` | The LFSR runs on the scan clock: the design needs a clock in `constraints`, or use `decompressor: broadcast`. |
 | `compression.x_mask shifts one mask bit per chain with each load` | The mask register is as long as the chain count, so it must fit in one load: use fewer internal chains, or no `x_mask`. |
 | Quaigh not found | Build `sipath-sift-tools:0.1.0` (see [install](#install)), or put `quaigh` on `PATH` for native tools. |
 
@@ -808,8 +840,9 @@ nets cut into ports), so the TAP's side is checked by that replay.
   by logic behind a test clock mux take the source clock's pulses, so their
   flops are tested at the source clock's period. No launch-on-shift, path-delay or
   small-delay patterns.
-- **Compression:** broadcast scan-ins and an XOR compactor only (no
-  decompressor yet), with `access: direct` and stuck-at patterns.
+- **Compression:** an LFSR (or broadcast) decompressor and an XOR compactor,
+  with `access: direct` and stuck-at patterns. The compactor is not X-tolerant
+  beyond the per-chain mask.
 - **Fault classes:** "chain" is judged structurally (the net is on the shift
   path, or it drives clock or set/reset pins of chain flops); the chain test is
   not simulated fault by fault.
@@ -902,17 +935,27 @@ makes all 20 replayed patterns fail, and a block whose gate never closes fails
 
 Scan compression (`chains.max: 2`, `compression.chains` 20 or 40) on
 picorv32, against the same design with 2 chains of 798 and no codec,
-2026-12-14; all three DFT PASSED, and the replay (200 patterns on Verilator, 64
+2026-12-14; every run DFT PASSED, and the replay (200 patterns on Verilator, 64
 on Icarus) runs on the routed netlist with the codec:
 
 | picorv32 | codec | shifts per load | patterns | test coverage | lost to compression | data bits | less data | test time |
 |---|---|---|---|---|---|---|---|---|
 | 2 × 798, no codec | | 798 | 1,098 | 99.98 % | | 3,952,800 | | 87.81 ms |
-| 20 chains on 2 pins | 38 cells | 80 | 579 | 99.53 % | 232 faults | 421,512 | 9.4× | 4.70 ms |
-| 40 chains on 2 pins | 78 cells | 40 | 560 | 98.28 % | 861 faults | 318,080 | 12.4× | 2.30 ms |
+| 20 chains, broadcast | 38 cells | 80 | 579 | 99.53 % | 232 faults | 421,512 | 9.4× | 4.70 ms |
+| 40 chains, broadcast | 78 cells | 40 | 560 | 98.28 % | 861 faults | 318,080 | 12.4× | 2.30 ms |
+| 40 chains, 24-bit LFSR | 171 cells | 48 (8 of warm-up) | 581 | 99.98 % | none | 348,600 | 11.3× | 2.85 ms |
 
-gcd8 with 4 chains on 1 pin and X-masking: 22 patterns, 95.87 % test
-coverage, replayed on Verilator and Icarus. With chain 0's mask bit set,
+With the LFSR, Quaigh made 1,777 patterns in 206 s; it missed 208 faults that
+ABC then found a test for, and the SAT top-up added those 208 patterns.
+Compaction kept 581 of the 1,985. The 8 faults left are ABC's aborts, as
+without compression.
+
+gcd8 with 4 chains on 1 pin and X-masking (`examples/gcd8_cmp_sift.yaml`): with
+broadcast, 22 patterns, 95.87 % test coverage, 48 faults lost to compression;
+with an 8-bit LFSR (13 shifts per load), 36 patterns, 98.57 %, 17 lost (one pin
+carries 13 bits per load for 28 cells). Both replayed on Verilator and Icarus.
+Moving one input of a phase shifter to the wrong LFSR stage in the routed
+netlist makes all 36 patterns fail. In the broadcast run, with chain 0's mask bit set,
 breaking that chain (stuck at 0, then at 1) changes nothing at the scan-out
 pin; without the mask the break shows.
 

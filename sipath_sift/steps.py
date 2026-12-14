@@ -575,6 +575,8 @@ def sift_stitch(ctx):
         port_nets = [se, *db_["ports"]["si"], *db_["ports"]["so"]] + ([hook["net_se"]] if hook and not virtual
                                                                         else [])
         port_nets += [db_["ports"]["mask"]] if codec and db_["ports"].get("mask") else []
+        if codec and codec.get("lfsr"):  # each LFSR stage feeds phase shifters at chain heads across the block
+            port_nets += [f"{compress.PREFIX}df_{i}_q" for i in range(int(codec["lfsr"]["bits"]))]
         if virtual:  # the ports are disconnected: the nets they were on
             port_nets = list(dict.fromkeys(hook["nets"][x] for x in port_nets if x in hook["nets"]))
         buffers = ops.repair_port_nets(ctx.session, port_nets, float(p.get("scan_max_wire") or 400.0),
@@ -611,6 +613,8 @@ def sift_stitch(ctx):
         ctx.before_save.append(lambda c: ops.drop_ports(c.session, temp_si + temp_so))
     if codec:  # each chain's scan pin, in chain order
         codec["chain_pins"] = [codec["pin_of"][ch["si"]] for ch in chains]
+        if codec.get("lfsr"):  # the phase shifter's taps, in chain order too
+            codec["lfsr"]["chain_taps"] = [codec["lfsr"]["taps_of"][ch["si"]] for ch in chains]
     db_["chains"] = chains
     db_["stitch"] = {"max_chains": n, "max_length": max_length, "clock_mixing": mixing, "rebalance": rebalance,
                      "unused_ports": problems["unused"], "tied": tied, "lockups": lockups,
@@ -659,19 +663,28 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
             raise RuntimeError(f"sift_stitch: {tr['error']}")
         last = tr["cells"][-1]
         tails[c] = access.driver(g, temp_so[c]) or [last, g.cell(last).scan_pins["so"]]
+    cs = s["compression"]
+    plan = None
+    if (cs.get("decompressor") or "lfsr") == "lfsr":
+        if not clocks:
+            raise RuntimeError("sift_stitch: compression.decompressor lfsr needs a clock port for the LFSR")
+        bits = int(cs.get("lfsr_bits") or 24)
+        plan = compress.lfsr_plan(bits, m, len(used), int(ctx.params.get("seed") or 1))
+        plan["warmup"] = compress.default_warmup(bits, m) if cs.get("warmup") is None else int(cs["warmup"])
     if mask:
         L = max(len(trace_chain(g, temp_si[c], set(temp_so))["cells"]) for c in used)
+        L += plan["warmup"] if plan else 0
         if len(used) > L:
             raise RuntimeError(f"sift_stitch: compression.x_mask shifts one mask bit per chain with each load: "
-                               f"{len(used)} chains need a load of at least that many shifts, the longest chain is "
-                               f"{L} (fewer chains, or no x_mask)")
+                               f"{len(used)} chains need a load of at least that many shifts, a load is {L} "
+                               f"(fewer chains, or no x_mask)")
         if not clocks:
             raise RuntimeError("sift_stitch: compression.x_mask needs a clock port for the mask registers")
     avoid = dont_use(ctx.pdk, ctx.design)
-    cells = compress.tcl_cells(compress.find_cells(lib, avoid, bool(mask)))
+    cells = compress.tcl_cells(compress.find_cells(lib, avoid, bool(mask), bool(plan)))
     added = ops.insert_codec(ctx.session, [(c, pins[c]) for c in used], temp_si, temp_so, db_["ports"]["si"],
                              db_["ports"]["so"], db_["ports"]["se"], cells, compress.PREFIX, mask,
-                             clocks[0] if clocks else None)
+                             clocks[0] if clocks else None, plan)
     ops.write_verilog(ctx.session, vpath)
     g = Graph.read(vpath, ctx.design.top, lib)
     rec = {**{temp_si[c]: access.sinks(g, f"{compress.PREFIX}h_{c}") for c in used},
@@ -679,9 +692,12 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
     lost = [x for x, v in rec.items() if not v]
     if lost:
         raise RuntimeError(f"sift_stitch: the codec left chain ends without pins: {lost[:4]}")
+    if plan:  # each chain's taps by its scan-in port (sift_stitch puts them in chain order)
+        plan["taps_of"] = {temp_si[c]: plan["taps"][e] for e, c in enumerate(used)}
     return {"chains": len(used), "si": [temp_si[c] for c in used], "so": [temp_so[c] for c in used],
             "pin_of": {temp_si[c]: pins[c] for c in used}, "mask": mask,
-            "clock": clocks[0] if mask else None, "cells": cells, "added": added, "pins": rec}
+            "clock": clocks[0] if (mask or plan) else None, "cells": cells, "added": added, "pins": rec,
+            "decompressor": "lfsr" if plan else "broadcast", **({"lfsr": plan} if plan else {})}
 
 
 def read_view(path: str, top: str, lib, db_: dict) -> Graph:

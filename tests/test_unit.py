@@ -1042,6 +1042,44 @@ endmodule
         self.assertIn(("g", "B", 0), asked)
         self.assertIn(("g", "A", 1), asked)  # testable (a=0, b=1) but not by these patterns: SAT decides
 
+    def test_top_up(self):  # each fault SAT finds a test for gets that test; the others stay redundant
+        L = lib()
+        calls = []
+
+        def prove(ctx, c, todo, conflicts=0, image=None, examples=None):  # SAT by brute force, as ABC would answer
+            calls.append(len(todo))
+            pats = self.exhaustive(c.inputs)
+            good, where = c.simulate(faults._bits(c.inputs, pats), len(pats)), c.where()
+            res = {}
+            for k, f in todo:
+                m = faults.detect(c, good, len(pats), where, f)
+                res[k] = "undetected" if m else "redundant"
+                if m and examples is not None:
+                    j = (m & -m).bit_length() - 1
+                    examples[k] = {p: int(b) for p, b in zip(c.inputs, pats[j])}
+            return res
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "sift_cut.v"), "w") as fh:
+                fh.write(self.REDUNDANT)
+            ctx = types.SimpleNamespace(path=lambda n: os.path.join(d, n))
+            saved = faults.prove, faults.net_roles
+            faults.prove, faults.net_roles = prove, lambda *a, **k: None
+            try:
+                ins = faults.Circuit(self.REDUNDANT, L).inputs
+                plain = faults.grade(ctx, L, None, [], {}, None, [], ins, ["00", "10"])
+                calls.clear()
+                res = faults.grade(ctx, L, None, [], {}, None, [], ins, ["00", "10"], top_up=True)
+            finally:
+                faults.prove, faults.net_roles = saved
+        self.assertEqual(plain["classes"]["undetected"], 1)  # g/A stuck at 1: a=0, b=1
+        self.assertNotIn("added", plain)
+        self.assertEqual(res["classes"]["undetected"], 0)
+        self.assertEqual(res["top_up"], {"patterns": 1, "detected": 1})
+        self.assertEqual(res["added"], ["01"] if ins == ["sift_pi_0", "sift_pi_1"] else ["10"])
+        self.assertEqual(res["classes"]["redundant"], plain["classes"]["redundant"])
+        self.assertEqual(calls, [plain["classes"]["redundant"] + 1])  # the second grading proves nothing again
+        self.assertIn(2, res["keep"])  # the added pattern is pattern 2, after the two given
+
     def test_miter(self):  # the miter's output is 1 exactly for the inputs that show the fault
         L = lib()
         c = faults.Circuit(self.REDUNDANT, L)
@@ -1542,13 +1580,78 @@ class Compression(unittest.TestCase):
         self.assertTrue(any(ln.startswith("assign sift_cx_") for ln in xors))
         self.assertTrue(all(ln.count("^") <= 1 for ln in xors), xors)
 
-    def _hardware(self, pins, m):
+    def test_lfsr_view_and_streams_match_the_hardware(self):
+        from sipath_sift import compress
+        plan = compress.lfsr_plan(8, 2, 4)
+        lf = {"plan": plan, "taps": plan["taps"], "warmup": 4}
+        text = self._hardware(self.PINS, 2, lf)
+        self.assertIn("assign sift_dx_", text)  # cells fed XORs of several pin bits
+        plan1 = compress.lfsr_plan(8, 1, 4)
+        self._hardware([0, 0, 0, 0], 1, {"plan": plan1, "taps": plan1["taps"], "warmup": 2})
+
+    def test_lfsr_polynomials_are_primitive(self):  # x^(2^n-1) = 1 and no smaller x^((2^n-1)/q), q prime
+        from sipath_sift import compress
+
+        def mulmod(a, b, poly, n):
+            r = 0
+            while b:
+                if b & 1:
+                    r ^= a
+                b >>= 1
+                a <<= 1
+                if a >> n & 1:
+                    a ^= poly
+            return r
+
+        def powmod(e, poly, n):
+            r, x = 1, 2
+            while e:
+                if e & 1:
+                    r = mulmod(r, x, poly, n)
+                x = mulmod(x, x, poly, n)
+                e >>= 1
+            return r
+
+        def primes(v):
+            out, q = set(), 2
+            while q * q <= v:
+                while v % q == 0:
+                    out.add(q)
+                    v //= q
+                q += 1
+            return out | ({v} if v > 1 else set())
+        for n, taps in compress.POLYS.items():
+            poly = sum(1 << e for e in taps) | 1  # x^n + ... + 1 (the reciprocal of a primitive one is primitive)
+            order = (1 << n) - 1
+            self.assertEqual(powmod(order, poly, n), 1, n)
+            for q in primes(order):
+                self.assertNotEqual(powmod(order // q, poly, n), 1, (n, q))
+            plan = compress.lfsr_plan(n, 1, 1)  # the register as simulated runs through all 2^n-1 states (small n)
+            if n <= 12:
+                seen, period = {}, None
+                st = [0] * n
+                for k in range((1 << n) + 1):
+                    fb = 0
+                    for e in plan["poly"]:
+                        fb ^= st[e - 1]
+                    st = [fb] + st[:-1]
+                    if k == 0:
+                        st[0] ^= 1
+                    key = tuple(st)
+                    if key in seen:
+                        period = k - seen[key]
+                        break
+                    seen[key] = k
+                self.assertEqual(period, order, n)
+
+    def _hardware(self, pins, m, lfsr=None):
         import random
         from sipath_sift import compress
         full = self.cut()
-        text, meta = compress.view(full, self.CHAINS, self.FF, pins, m)
-        self.assertEqual(meta["L"], 3)
-        self.assertEqual(len(meta["inputs"]), 3 * m)  # pins x 3 shifts
+        text, meta = compress.view(full, self.CHAINS, self.FF, pins, m, lfsr=lfsr)
+        S = 3 + (lfsr["warmup"] if lfsr else 0)
+        self.assertEqual(meta["L"], S)
+        self.assertEqual(len(meta["inputs"]), S * m)  # pins x shifts
         c = faults.Circuit(text, None)
         cf = faults.Circuit(full, None)
         self.assertTrue(all(x.startswith(("sift_ci_", "sift_pi_")) for x in c.inputs))
@@ -1558,12 +1661,16 @@ class Compression(unittest.TestCase):
         pats = ["".join(rnd.choice("01") for _ in ins) for _ in range(12)]
         good = c.simulate(faults._bits(ins, pats), len(pats))
         resps = ["".join(str(good[c.nets[o]] >> j & 1) for o in outs) for j in range(len(pats))]
-        st = compress.streams(self.CHAINS, pins, m, ins, outs, pats, resps)
-        # the hardware: shift (scan-in through each link, scan-out through the last), capture with the full view
+        st = compress.streams(self.CHAINS, pins, m, ins, outs, pats, resps, lfsr=lfsr)
+        self.assertTrue(all(len(x) == S for s in st for x in s["load"] + s["unload"]))
+        # the hardware: shift (scan-in through each link, scan-out through the last), capture with the full view;
+        # with the LFSR its stages (D = se & (previous stage, or the feedback, ^ the pin injected there)), cleared
+        # by every capture cycle (scan enable low), and each chain fed by the XOR of its three stages
         state = [[0] * ch["length"] for ch in self.CHAINS]
         k_of = {f: k for k, f in enumerate(self.FF)}
         for p in range(len(pats) + 1):
-            for t in range(3):
+            reg = [0] * (lfsr["plan"]["bits"] if lfsr else 0)
+            for t in range(S):
                 if p:  # unload of pattern p-1 while pattern p loads
                     for pin in range(m):
                         v = 0
@@ -1571,10 +1678,21 @@ class Compression(unittest.TestCase):
                             if q == pin:
                                 v ^= s[-1] ^ (ch["length"] in ch["inverted"])
                         self.assertEqual(str(v), st[p - 1]["unload"][pin][t], f"pattern {p - 1} pin {pin} shift {t}")
-                bits = st[p]["load"] if p < len(pats) else ["000"] * m
-                for ch, s, q in zip(self.CHAINS, state, pins):
+                bits = st[p]["load"] if p < len(pats) else ["0" * S] * m
+                if lfsr:
+                    heads = [reg[a] ^ reg[b] ^ reg[c] for a, b, c in lfsr["taps"]]
+                    fb = 0
+                    for e in lfsr["plan"]["poly"]:
+                        fb ^= reg[e - 1]
+                    nxt = [fb] + reg[:-1]
+                    for q, i in enumerate(lfsr["plan"]["inject"]):
+                        nxt[i] ^= int(bits[q][t])
+                    reg = nxt
+                else:
+                    heads = [int(bits[q][t]) for q in pins]
+                for ch, s, h in zip(self.CHAINS, state, heads):
                     inv = set(ch["inverted"])
-                    s[:] = [int(bits[q][t]) ^ (0 in inv)] + [s[j - 1] ^ (j in inv) for j in range(1, len(s))]
+                    s[:] = [h ^ (0 in inv)] + [s[j - 1] ^ (j in inv) for j in range(1, len(s))]
             if p < len(pats):  # capture
                 pi = int(pats[p][ins.index("sift_pi_0")])
                 vals = {"sift_pi_0": pi << 0}
@@ -1626,6 +1744,35 @@ endmodule
         text, cmap = cut.build(v, ["f1", "f2"], {"scan_en": 0, "rst_n": 1, "clk": 0}, [])
         self.assertIn("assign x0 = 1'b0;", text)  # the compactor is zeroed: only the chain ports observe
 
+    def test_pin_side_through_the_lfsr(self):  # stand-ins for the LFSR's cells: the walk goes by instance name
+        from sipath_sift import compress
+        text = self.CODEC.replace(
+            "  BUF sift_cmp_bi_0 (.A(si_b), .X(h0));",
+            "  wire g0, s0, p0;\n  AND2 sift_cmp_dg_0 (.A(scan_en), .B(si_b), .X(g0));\n"
+            "  DFR sift_cmp_df_0 (.CLK(clk), .D(g0), .RESET_B(rst_n), .Q(s0));\n"
+            "  BUF rs (.A(s0), .X(p0));\n  BUF sift_cmp_dp_0 (.A(p0), .X(h0));")
+        g = Graph(parse_verilog(text, "top"), lib())
+        self.assertEqual(compress.pin_side(g, ["scan_in_0"], ["scan_out_0"]), {"rb", "rs", "rw", "hb", "tb"})
+        g = Graph(parse_verilog(text.replace("sift_cmp_df_0", "sift_cmp_ms_0"), "top"), lib())
+        self.assertEqual(compress.pin_side(g, ["scan_in_0"], ["scan_out_0"]), {"rb", "rw", "tb"})  # mask register
+
+    def test_lfsr_settings(self):
+        base = {"chains": {"max": 2}, "compression": {"chains": 20}}
+        s = config.settings(types.SimpleNamespace(extensions={"sift": base}))
+        self.assertEqual((s["compression"]["decompressor"], s["compression"]["lfsr_bits"]), ("lfsr", 24))
+        from sipath_sift import compress
+        self.assertEqual(compress.default_warmup(24, 2), 8)
+        for bad in ({"lfsr_bits": 23}, {"lfsr_bits": 8, "warmup": -1}):
+            with self.assertRaises(ValueError):
+                config.settings(types.SimpleNamespace(extensions={"sift": {
+                    **base, "compression": {**base["compression"], **bad}}}))
+        with self.assertRaises(ValueError):
+            config.settings(types.SimpleNamespace(extensions={"sift": {"chains": {"max": 12}, "compression": {
+                "chains": 20, "lfsr_bits": 8}}}))
+        plan = compress.lfsr_plan(24, 2, 40)
+        self.assertEqual(plan["inject"], [0, 12])
+        self.assertEqual(len({tuple(x) for x in plan["taps"]}), 40)
+
     def test_settings(self):
         d = types.SimpleNamespace(extensions={"sift": {"chains": {"max": 2}, "compression": {"chains": 20}}})
         self.assertEqual(config.settings(d)["compression"]["chains"], 20)
@@ -1674,6 +1821,28 @@ endmodule
         self.assertEqual(len(mem["load"].split()), 6)
         self.assertEqual(len(mem["unload"].split()), 4)
         self.assertEqual(report.volume(m)["data_bits"], 2 * (3 * 3 + 2 * 3 + 1))
+        self.assertNotIn("LFSR", tb)  # broadcast: no clear cycle
+        # with the LFSR decompressor: loads of 3 + warm-up shifts, and a clear cycle before the first load
+        plan = compress.lfsr_plan(8, 2, 4)
+        plan["warmup"], plan["chain_taps"] = 2, plan["taps"]
+        lf = compress.lfsr_of({"lfsr": plan})
+        text, meta = compress.view(full, self.CHAINS, self.FF, self.PINS, 2, lfsr=lf)
+        c = faults.Circuit(text, None)
+        ins, outs = c.inputs, c.outputs
+        pats = ["0" * len(ins), "1" * len(ins)]
+        good = c.simulate(faults._bits(ins, pats), 2)
+        resps = ["".join(str(good[c.nets[o]] >> j & 1) for o in outs) for j in range(2)]
+        db_["compress"] = {"mask": "sift_mask_in", "lfsr": plan}
+        m = patterns.model(g, db_, {**pat, "inputs": ins, "outputs": outs, "patterns": pats, "responses": resps},
+                           self.CHAINS)
+        self.assertEqual(m.L, 5)
+        self.assertEqual([len(x) for x in m.patterns[0]["load"] + m.patterns[0]["unload"]], [5] * 5)
+        stil = patterns.stil(m, date="2026-12-14")
+        self.assertIn("8-bit LFSR", stil)
+        self.assertIn('V { "_clk" = P; }', stil)
+        tb = patterns.testbench(m, g)
+        self.assertIn("sift_cycle_clock;  // the LFSR decompressor powers up unknown", tb)
+        self.assertEqual(report.volume(m)["data_bits"], 2 * (3 * 5 + 2 * 5 + 1))
 
 
 class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks in the run's verdict

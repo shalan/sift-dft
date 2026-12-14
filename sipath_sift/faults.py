@@ -651,14 +651,16 @@ def miter_blif(c: Circuit, where, fault) -> str:
 
 ABC_SCRIPT = """set -u
 for f in "$@"; do
-  r=$(yosys-abc -q "read_blif $f; strash; sat -C {conflicts}" 2>&1 | tr '\\n' ' ')
+  r=$(yosys-abc -q "read_blif $f; strash; sat -C {conflicts}{cex}" 2>&1 | tr '\\n' ' ')
   echo "$f: $r"
 done
 """
 
 
-def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None) -> dict:
-    """{fault index: "redundant" | "undetected" | "aborted"} by ABC's SAT on each fault's miter."""
+def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None, examples: dict | None = None) -> dict:
+    """{fault index: "redundant" | "undetected" | "aborted"} by ABC's SAT on each fault's miter. ``examples``:
+    filled with {fault index: {input: 0/1}} for each testable fault, ABC's satisfying assignment of the inputs in
+    its cone (a pattern that detects it, whatever the other inputs are)."""
     from sipath.tools.run import run_tool
     if not faults:
         return {}
@@ -673,7 +675,8 @@ def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None) ->
         files.append(p)
     script = os.path.join(d, "prove.sh")
     with open(script, "w") as fh:
-        fh.write(ABC_SCRIPT.format(conflicts=int(conflicts)))
+        fh.write(ABC_SCRIPT.format(conflicts=int(conflicts),
+                                   cex="; write_cex -n ${f%.blif}.cex" if examples is not None else ""))
     out = run_tool(ctx, ["sh", script, *files], ctx.path("sift_faults_sat.log"), image=image)
     res = {}
     for line in out.splitlines():
@@ -685,6 +688,17 @@ def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None) ->
                                 else "aborted")
     for k, _ in faults:
         res.setdefault(k, "aborted")
+    if examples is not None:
+        for k, r in res.items():
+            cex = os.path.join(d, f"f{k}.cex")
+            if r == "undetected" and os.path.isfile(cex):
+                vals = {}
+                with open(cex) as fh:
+                    for ln in fh:
+                        m = re.match(r"\s*n(\d+)=([01])\s*$", ln)
+                        if m:
+                            vals[c.names[int(m.group(1))]] = int(m.group(2))
+                examples[k] = vals
     return res
 
 
@@ -920,22 +934,29 @@ def summary_by(faults: list[dict], key: str, classes=("tied", "blocked", "unused
 
 
 def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, patterns, clocks=(), image=None,
-          conflicts: int = 100000, path: str | None = None, compaction: bool = True, pin_side=()) -> dict:
+          conflicts: int = 100000, path: str | None = None, compaction: bool = True, pin_side=(),
+          top_up: bool = False, seed: int = 1) -> dict:
     """Classify every fault of the test view ``sift_cut.v`` in ctx's directory; write the list to ``path``
     (default sift_faults.json) and return the summary (no list). With ``compaction``, also ``keep``: the
     patterns to keep (indices), checked to detect every fault the whole set detects. With scan compression
     (``sift_cut.full.v`` beside it: the view without the codec) a fault SAT proves untestable through the codec
     is proven again without it: testable there, it is a fault compression loses, counted as undetected.
     ``pin_side``: cells between the scan pins and the codec (compress.pin_side): the chain test finds their
-    faults."""
+    faults. With ``top_up``, each fault SAT finds testable but no pattern detects gets a pattern of its own (ABC's
+    assignment of its cone's inputs, the rest random from ``seed``), and the faults are graded again over all
+    patterns; ``added``: those patterns (after ``patterns`` in ``keep``'s numbering), ``top_up``: the counts."""
     import json
     with open(ctx.path("sift_cut.v")) as fh:
         c = Circuit(fh.read(), lib)
     full_path = ctx.path("sift_cut.full.v")
     lost_to_codec: set[int] = set()
+    examples: dict[int, dict] = {}
+    proven: dict[int, str] = {}
 
     def prover(todo):
-        res = prove(ctx, c, todo, conflicts=conflicts, image=image)
+        if all(k in proven for k, _ in todo):  # the second grading, after the top-up: nothing new to prove
+            return {k: proven[k] for k, _ in todo}
+        res = prove(ctx, c, todo, conflicts=conflicts, image=image, examples=examples if top_up else None)
         red = [(k, f) for k, f in todo if res.get(k) == "redundant"]
         if red and os.path.isfile(full_path):
             with open(full_path) as fh:
@@ -948,9 +969,22 @@ def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, pattern
                     lost_to_codec.add(k)
                 elif r == "aborted":
                     res[k] = "aborted"
+        proven.update(res)
         return res
-    res = classify(c, inputs, patterns, held, masked, se=se, roles=net_roles(g, chain_cells, held, clocks),
-                   prover=prover)
+    roles = net_roles(g, chain_cells, held, clocks)
+    res = classify(c, inputs, patterns, held, masked, se=se, roles=roles, prover=prover)
+    added: list[str] = []
+    if top_up:
+        import random
+        rnd = random.Random(seed)
+        added = ["".join(str(ex[p]) if p in ex else str(rnd.getrandbits(1)) for p in inputs)
+                 for k, ex in sorted(examples.items()) if res["list"][k]["class"] == "undetected"]
+        res["top_up"] = {"patterns": 0, "detected": 0}
+        if added:
+            before = res["classes"]["detected"]
+            patterns = list(patterns) + added
+            res = classify(c, inputs, patterns, held, masked, se=se, roles=roles, prover=prover)
+            res["top_up"] = {"patterns": len(added), "detected": res["classes"]["detected"] - before}
     for k in lost_to_codec:
         res["list"][k]["why"] = "testable without compression; the shared scan-in bits or the XOR compactor hide it"
     if pin_side:
@@ -983,6 +1017,8 @@ def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, pattern
     res["by_reason"] = summary_by(lst, "why", classes=CLASSES[1:], top=12)
     res["missed"] = [f"{f['site']}/{f['pin']} stuck-at-{f['stuck']} ({f['class']})" for f in lst
                      if f["class"] in ("undetected", "aborted")][:20]
+    if added:
+        res["added"] = added  # the caller appends them to its patterns (keep numbers them after the originals)
     return res
 
 
