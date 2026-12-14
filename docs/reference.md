@@ -67,6 +67,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `faults` | bool | true | grade every stuck-at fault on the cell pins of the test view and say why each undetected one is not (sift_faults.json, the report's Faults section); default true |
 | `sat_conflicts` | int | 100000 | ABC's conflict limit per fault proof (redundant or missed); default 100000 |
 | `compact` | bool | true | keep only the patterns needed to detect every fault the whole set detects (with faults); default true |
+| `top_up` | bool | – | after Quaigh, one SAT pattern (ABC) for each fault the grading proves testable but no pattern detects, then grade and compact again (with faults); default true with compression.decompressor: lfsr, else false |
 | `transition` | bool | false | also make launch-on-capture transition-fault patterns (patterns_tdf.json, sift_faults_tdf.json; two clock pulses at the functional period after each load, see at_speed); default false |
 | `transition_min_coverage` | number | – | fail sift_atpg below this transition test coverage (%) |
 | `transition_random` | int | 8 | at most this many batches of 1,024 random transition patterns before SAT; default 8 |

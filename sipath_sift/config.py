@@ -43,6 +43,9 @@ ATPG = {
     "sat_conflicts": F("int", "ABC's conflict limit per fault proof (redundant or missed); default 100000"),
     "compact": F("bool", "keep only the patterns needed to detect every fault the whole set detects (with "
                  "faults); default true"),
+    "top_up": F("bool", "after Quaigh, one SAT pattern (ABC) for each fault the grading proves testable but no "
+                "pattern detects, then grade and compact again (with faults); default true with "
+                "compression.decompressor: lfsr, else false"),
     "transition": F("bool", "also make launch-on-capture transition-fault patterns (patterns_tdf.json, "
                     "sift_faults_tdf.json; two clock pulses at the functional period after each load, see at_speed); "
                     "default false"),
@@ -134,7 +137,7 @@ DEFAULTS = {
     "fix": True,
     "constraints": {"hold": {}, "mask_outputs": []},
     "atpg": {"min_coverage": None, "timeout": None, "estimate": False, "faults": True, "sat_conflicts": 100000,
-             "compact": True, "transition": False, "transition_min_coverage": None, "transition_random": 8,
+             "compact": True, "top_up": None, "transition": False, "transition_min_coverage": None, "transition_random": 8,
              "transition_sat_conflicts": 10000, "jobs": None},
     "at_speed": {"mode": "external", "period": None, "domains": None},
     "replay": {"sample": 0, "jobs": None, "simulator": "verilator", "icarus_sample": 64, "period": 100, "jtag_sample": 8},

@@ -1042,6 +1042,44 @@ endmodule
         self.assertIn(("g", "B", 0), asked)
         self.assertIn(("g", "A", 1), asked)  # testable (a=0, b=1) but not by these patterns: SAT decides
 
+    def test_top_up(self):  # each fault SAT finds a test for gets that test; the others stay redundant
+        L = lib()
+        calls = []
+
+        def prove(ctx, c, todo, conflicts=0, image=None, examples=None):  # SAT by brute force, as ABC would answer
+            calls.append(len(todo))
+            pats = self.exhaustive(c.inputs)
+            good, where = c.simulate(faults._bits(c.inputs, pats), len(pats)), c.where()
+            res = {}
+            for k, f in todo:
+                m = faults.detect(c, good, len(pats), where, f)
+                res[k] = "undetected" if m else "redundant"
+                if m and examples is not None:
+                    j = (m & -m).bit_length() - 1
+                    examples[k] = {p: int(b) for p, b in zip(c.inputs, pats[j])}
+            return res
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "sift_cut.v"), "w") as fh:
+                fh.write(self.REDUNDANT)
+            ctx = types.SimpleNamespace(path=lambda n: os.path.join(d, n))
+            saved = faults.prove, faults.net_roles
+            faults.prove, faults.net_roles = prove, lambda *a, **k: None
+            try:
+                ins = faults.Circuit(self.REDUNDANT, L).inputs
+                plain = faults.grade(ctx, L, None, [], {}, None, [], ins, ["00", "10"])
+                calls.clear()
+                res = faults.grade(ctx, L, None, [], {}, None, [], ins, ["00", "10"], top_up=True)
+            finally:
+                faults.prove, faults.net_roles = saved
+        self.assertEqual(plain["classes"]["undetected"], 1)  # g/A stuck at 1: a=0, b=1
+        self.assertNotIn("added", plain)
+        self.assertEqual(res["classes"]["undetected"], 0)
+        self.assertEqual(res["top_up"], {"patterns": 1, "detected": 1})
+        self.assertEqual(res["added"], ["01"] if ins == ["sift_pi_0", "sift_pi_1"] else ["10"])
+        self.assertEqual(res["classes"]["redundant"], plain["classes"]["redundant"])
+        self.assertEqual(calls, [plain["classes"]["redundant"] + 1])  # the second grading proves nothing again
+        self.assertIn(2, res["keep"])  # the added pattern is pattern 2, after the two given
+
     def test_miter(self):  # the miter's output is 1 exactly for the inputs that show the fault
         L = lib()
         c = faults.Circuit(self.REDUNDANT, L)

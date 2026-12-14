@@ -139,6 +139,9 @@ def sift_atpg(ctx):
                 "network": dict(zip(("inputs", "outputs", "gates", "faults", "unique_faults"),
                                     map(int, netw.groups()))) if netw else None}
     fr = None
+    top_up = s["atpg"].get("top_up")
+    if top_up is None:  # by default with a decompressor, where Quaigh misses faults SAT finds tests for
+        top_up = (db_.get("compress") or {}).get("decompressor") == "lfsr"
     if s["atpg"].get("faults", True) and pats:
         t0 = time.time()
         fr = faults.grade(ctx, lib, g, order, cmap.held, db_["ports"]["se"], cmap.masked, ins, pats,
@@ -147,7 +150,19 @@ def sift_atpg(ctx):
                           compaction=bool(s["atpg"].get("compact", True)),
                           pin_side=compress.pin_side(g, list(db_["ports"]["si"]) + ([db_["ports"]["mask"]]
                                                      if db_["ports"].get("mask") else []), db_["ports"]["so"])
-                          if codec else ())
+                          if codec else (), top_up=bool(top_up), seed=int(ctx.params.get("seed") or 1))
+        added = fr.pop("added", None)
+        if added:  # the top-up's patterns: their responses from Quaigh's simulator, like the others
+            tv = ctx.path("quaigh_topup.patterns")
+            with open(tv, "w") as fh:
+                fh.write("* Test pattern file\n* Quaigh's patterns, then SiFT's SAT top-up\n")
+                fh.writelines(f"{j + 1}: {p}\n" for j, p in enumerate(pats + added))
+            resp = ctx.path("quaigh_topup.responses")
+            run_tool(ctx, ["quaigh", "simulate", "-i", tv, "-o", resp, blif], ctx.path("quaigh_topup_sim.log"),
+                     image=image)
+            pats, resps = read_patterns(tv), read_patterns(resp)
+            if len(pats) != len(resps):
+                raise RuntimeError(f"Quaigh simulated {len(resps)} of {len(pats)} patterns")
         fr["seconds"] = round(time.time() - t0, 1)
         keep = fr.pop("keep", None)
         if keep is not None:
