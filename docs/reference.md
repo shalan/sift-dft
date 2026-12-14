@@ -78,7 +78,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | key | type | default | description |
 |---|---|---|---|
 | `mode` | str | external | how the two capture pulses are made: external (the tester pulses the clock port at the functional period), occ (on-chip clock control: sift_prep adds a clock gate, a clock mux and a pulse counter at each clock port; shift runs on pins.shift_clock, the pulses come from the functional clock; with access: jtag the TAP's SCAN_AS instruction selects them, its gated TCK is the slow clock) (one of: external, occ) |
-| `domains` | list[str] | – | occ: the clock ports that get the clock control; default every SDC clock port clocking scan flops |
+| `domains` | list[str] | – | occ: the clock ports that get the clock control; default every SDC clock port clocking scan flops (a clock left out gets one slow pulse in a transition capture, which transition patterns do not model: none are made then) |
 | `period` | number | – | the period of the launch and capture pulses (ns); default the clock's period in the design's SDC |
 
 ### extensions.sift.replay

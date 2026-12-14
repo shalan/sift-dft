@@ -241,7 +241,7 @@ def pulse_testbench(top: str, ports, rec: dict, tm: str, se: str, holds: dict[st
     L.append(f"  {_vid(top)} sift_dut ({', '.join(conns)});")
     L.append(f"  always #({F / 2:g}) sift_fast = ~sift_fast;")
     for k, d in enumerate(doms):
-        probe = f"sift_dut.{d['mux']}.X"
+        probe = f"sift_dut.{d['mux']}.{rec.get('mux_out') or 'X'}"  # the library mux's output pin
         L += [f"  integer sift_n{k} = 0; realtime sift_r{k} = 0, sift_f{k} = 0, sift_w{k} = 1e9, sift_m{k} = 1e9;",
               f"  always @(posedge {probe}) begin sift_n{k} = sift_n{k} + 1;"
               f" if ($realtime - sift_f{k} < sift_w{k}) sift_w{k} = $realtime - sift_f{k}; sift_r{k} = $realtime; end",

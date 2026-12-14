@@ -141,14 +141,15 @@ def _jtag_scan(ctx, db_: dict, mdl, g: Graph, net: str, top: str, out_dir: str, 
     tdf = getattr(mdl, "kind", "") == "transition"
     streams = jtag.scan_streams(mdl, cells, ports, outputs=not tdf)
     tck = float(config.settings(ctx.design)["tap"]["tck_period"])
-    ir, idle, fast = jtag.SCAN_IR, 0, {}
+    ir, idle, fast, window = jtag.SCAN_IR, 0, {}, None
     if tdf:
         ir = jtag.SCAN_AS_IR
         fast = {d["clock"]: mdl.fast_period for d in db_["occ"]["domains"]}
         idle = jtag.at_speed_idle(tck, mdl.fast_period, int(db_["occ"]["settle"]))
+        window = jtag.at_speed_window_ns(tck, mdl.fast_period, int(db_["occ"]["settle"]))
     svf_path = os.path.join(out_dir, f"{top}{'_transition' if tdf else ''}.svf")
     with open(svf_path, "w") as fh:
-        fh.write(jtag.svf(top, streams, tck, ir=ir, idle=idle, clocks=fast))
+        fh.write(jtag.svf(top, streams, tck, ir=ir, idle=idle, clocks=fast, min_idle_ns=window))
     holds = {c: 0 for c in db_["constraints"].get("clocks") or []}
     pt = db_["ports"]
     holds.update({p: 0 for p in [pt["se"], *pt["si"], *([pt["tm"]] if pt.get("tm") else [])]})
@@ -200,6 +201,46 @@ def _occ_pulse(ctx, db_: dict, g: Graph, net: str, top: str, slow_ns: float) -> 
             "fails": re.findall(r"SIFT_OCC_FAIL (.*)", log)[:10], "testbench": tb, "fast_period_ns": float(fast),
             "narrowest_ns": {c: float(w) for c, w in re.findall(r"SIFT_OCC_WIDTH (\S+) ([\d.]+)", log)},
             "domains": [d["clock"] for d in rec["domains"]], "cells": rec.get("cells")}
+
+
+def checks(res: dict, rpath: str) -> dict:
+    """The replays as checks for sipath's verdict (``outputs["checks"]``): each test that ran, required."""
+    def chk(ok: bool, detail: str, *evidence) -> dict:
+        return {"status": "passed" if ok else "failed", "required": True, "detail": detail,
+                "evidence": [rpath, *[e for e in evidence if e]]}
+
+    def scan(r: dict) -> tuple[bool, str]:
+        ic = r.get("icarus_sample") or {}
+        bad = r["failed"] + ic.get("failed", 0)
+        d = f"{r['replayed']} of {r['of']} patterns on {r['simulator'].capitalize()}" + (
+            f", {ic['replayed']} on Icarus with the PDK's models" if ic else "") + (f"; {bad} failed" if bad else "")
+        return not bad and r["replayed"] > 0, d
+
+    out = {"sift_scan_replay": chk(*scan(res))}
+    if res.get("jtag"):
+        j = res["jtag"]
+        out["sift_jtag_selftest"] = chk(j["checks"] > 0 and not j["failed"],
+                                        f"{j['checks'] - j['failed']} of {j['checks']} checks through the JTAG pins"
+                                        + (f"; failed: {j['fails'][:3]}" if j["failed"] else ""), j.get("testbench"))
+    for key, js in (("sift_jtag_scan", res.get("jtag_scan")),
+                    ("sift_jtag_scan_as", (res.get("transition") or {}).get("jtag_scan"))):
+        if js:
+            out[key] = chk(js.get("replayed", 0) > 0 and not js.get("failed"),
+                           f"{js.get('replayed', 0)} of {js.get('of', '?')} patterns through the TAP "
+                           f"({js.get('instruction', 'SCAN')})" + (f"; {js['failed']} failed" if js.get("failed") else "")
+                           + (f"; {js['reason']}" if js.get("reason") else ""), js.get("svf"), js.get("testbench"))
+    if res.get("occ"):
+        o = res["occ"]
+        out["sift_occ_pulse"] = chk(o["checks"] > 0 and not o["failed"],
+                                    f"{o['checks'] - o['failed']} of {o['checks']} pulse checks"
+                                    + (f"; failed: {o['fails'][:3]}" if o["failed"] else ""), o.get("testbench"))
+    tr = res.get("transition")
+    if tr is not None:
+        if not tr["of"]:
+            out["sift_tdf_replay"] = {"status": "skipped", "required": False, "detail": "no transition patterns"}
+        else:
+            out["sift_tdf_replay"] = chk(*scan(tr), tr.get("stil"))
+    return out
 
 
 def _verilator(ctx, tb: str, net: str, g: Graph, jobs: int, tag: str = "") -> list[str]:
@@ -418,5 +459,8 @@ def sift_replay(ctx):
                        sift_replay_icarus=(res.get("icarus_sample") or {}).get("replayed", 0))
     ctx.outputs.update(checkpoint=rpath, sift_replay=rpath, stil=stil_path, testbench=tb, sift_verdict=rep["line"],
                        reports={"sift": rep["md"], "sift_html": rep["html"]})
+    # sipath's verdict: a required check that failed fails the run and its exit status (sipath #219); the step
+    # itself succeeds, so the patterns, the replay and the report are all there to look at
+    ctx.outputs["checks"] = checks(res, rpath)
     if failed:
-        raise RuntimeError(f"sift_replay: {failed} pattern replay(s) failed ({rpath}); e.g. {fails[:3]}")
+        logging.getLogger("sipath").warning("sift_replay: %d pattern replay(s) failed (%s); e.g. %s", failed, rpath, fails[:3])

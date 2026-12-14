@@ -63,6 +63,11 @@ def transition(ctx, s: dict, lib, g, order, cmap, db_: dict, ins, outs, image) -
         if len(domains) > 1:
             raise faults_tdf.Unsupported(f"{len(domains)} clocks ({', '.join(domains)}): launch-on-capture patterns "
                                          "are made for one clock domain for now")
+        left = [c for c in clocks if occ and c not in domains and c != occ.get("slow")]
+        if left:  # their flops get one slow pulse in capture, not launch and capture at speed: the model is wrong
+            raise faults_tdf.Unsupported(f"clock(s) {', '.join(left)} have no clock control (at_speed.domains): "
+                                         "in capture their flops get one pulse at the shift clock's rate, which "
+                                         "launch-on-capture patterns do not model; add them to at_speed.domains")
         period = at_speed_period(ctx, s, domains)
         t0 = time.time()
         res = faults_tdf.run(ctx, lib, g, order, cmap, db_["ports"]["se"], ins, outs, clocks, period, s["atpg"],
@@ -72,6 +77,16 @@ def transition(ctx, s: dict, lib, g, order, cmap, db_: dict, ins, outs, image) -
     except faults_tdf.Unsupported as e:
         logging.getLogger("sipath").warning("sift_atpg: no transition patterns: %s", e)
         return {"skipped": str(e)}
+
+
+def coverage_check(what: str, pct: float, want, evidence: list[str]) -> dict:
+    """A coverage figure as a check for sipath's verdict: judged against ``want`` (%), or not required without one."""
+    if want is None:
+        return {"status": "skipped", "required": False, "evidence": evidence,
+                "detail": f"{what} {pct} %; no minimum set (extensions.sift.atpg)"}
+    ok = pct >= float(want)
+    return {"status": "passed" if ok else "failed", "required": True, "evidence": evidence,
+            "detail": f"{what} {pct} % {'at or above' if ok else 'below'} the minimum {want} %"}
 
 
 @registry.step("sift_atpg", tool=True, score="sift_done", requires={"scan_chains", "signoff"}, provides={"test_patterns"}, params=[
@@ -178,13 +193,17 @@ def sift_atpg(ctx):
     if want is None:
         want = s["atpg"].get("min_coverage")
     judged = fr["test_coverage_pct"] if fr else float(pct)  # SiFT's grading when there is one
-    if want is not None and judged < float(want):
-        raise RuntimeError(f"sift_atpg: coverage {judged}% is below the minimum {want}%")
+    what = "test coverage" if fr else "Quaigh's coverage"
+    ev = [x for x in (ppath, ctx.path("sift_faults.json")) if os.path.isfile(x)]
+    checks = {"sift_test_coverage": coverage_check(what, judged, want, ev)}
     want_t = s["atpg"].get("transition_min_coverage")
-    if want_t is not None and tdf is not None:
+    if tdf is not None:
+        ev_t = [x for x in (tdf.get("patterns_file"), ctx.path("sift_faults_tdf.json")) if x and os.path.isfile(x)]
         if "skipped" in tdf:
-            raise RuntimeError(f"sift_atpg: transition_min_coverage is set but no transition patterns were made: "
-                               f"{tdf['skipped']}")
-        if tdf["test_coverage_pct"] < float(want_t):
-            raise RuntimeError(f"sift_atpg: transition test coverage {tdf['test_coverage_pct']}% is below the "
-                               f"minimum {want_t}%")
+            checks["sift_tdf_coverage"] = {
+                "status": "failed" if want_t is not None else "skipped", "required": want_t is not None,
+                "detail": f"no transition patterns: {tdf['skipped']}"}
+        else:
+            checks["sift_tdf_coverage"] = coverage_check("transition test coverage", tdf["test_coverage_pct"],
+                                                         want_t, ev_t)
+    ctx.outputs["checks"] = checks  # sipath's verdict: a required check that failed fails the run (sipath #219)

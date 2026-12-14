@@ -1363,6 +1363,9 @@ class ClockControl(unittest.TestCase):
                   "SIFT_OCC_RESULT checks=%0d failed=%0d"):
             self.assertIn(x, tb)
         self.assertEqual(tb.count("sift_checks = sift_checks + 1"), 6)
+        tb = occ.pulse_testbench("top", g.mod.ports, {**rec, "settle": 8, "mux_out": "Z"}, "test_mode", "scan_en",
+                                 {"rst_n": 1, "test_mode": 1}, 10.0)
+        self.assertIn("always @(posedge sift_dut.sift_occ_mux_0.Z)", tb)  # gf180's mux output pin
 
     def test_report(self):
         db2 = {**Report.DB, "occ": self.REC}
@@ -1434,6 +1437,9 @@ class JtagAtSpeed(unittest.TestCase):
         self.assertIn("SIR 4 TDI (5);", v)
         self.assertIn("! clk must run free at 10 ns", v)
         self.assertEqual(v.count("RUNTEST 3 TCK;"), 2)  # after the loads, not after the last unload
+        self.assertEqual(jtag.at_speed_window_ns(100, 10, 8), 180)
+        v = jtag.svf("top", st, 100, ir=jtag.SCAN_AS_IR, idle=0, clocks={"clk": 10}, min_idle_ns=180)
+        self.assertEqual(v.count("RUNTEST 0 TCK 1.800E-07 SEC;"), 2)  # the window at any TCK, even with no idle
         self.assertIn("transition (launch-on-capture, SCAN_AS)", v)
         tb = jtag.scan_testbench("top", BoundaryScan.PORTS, BoundaryScan.PINS, st, {}, 100, 0, None, ir="0101",
                                  idle=3, clocks={"clk": 10})
@@ -1668,6 +1674,65 @@ endmodule
         self.assertEqual(len(mem["load"].split()), 6)
         self.assertEqual(len(mem["unload"].split()), 4)
         self.assertEqual(report.volume(m)["data_bits"], 2 * (3 * 3 + 2 * 3 + 1))
+
+
+class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks in the run's verdict
+    def test_coverage_check(self):
+        from sipath_sift.atpg import coverage_check
+        self.assertEqual(coverage_check("test coverage", 98.5, None, [])["status"], "skipped")
+        self.assertFalse(coverage_check("test coverage", 98.5, None, [])["required"])
+        c = coverage_check("test coverage", 98.5, 99, ["f"])
+        self.assertEqual((c["status"], c["required"], c["evidence"]), ("failed", True, ["f"]))
+        self.assertEqual(coverage_check("test coverage", 99.0, 99, [])["status"], "passed")
+
+    def test_replay_checks(self):
+        res = {"of": 36, "simulator": "verilator", "replayed": 36, "failed": 0,
+               "icarus_sample": {"replayed": 36, "failed": 0},
+               "jtag": {"checks": 73, "failed": 0, "fails": [], "testbench": "tb.v"},
+               "occ": {"checks": 12, "failed": 2, "fails": ["clk: shift"], "testbench": "occ.v"},
+               "transition": {"of": 0, "replayed": 0, "failed": 0}}
+        c = replay.checks(res, "r.json")
+        self.assertEqual(c["sift_scan_replay"]["status"], "passed")
+        self.assertIn("36 of 36 patterns on Verilator, 36 on Icarus", c["sift_scan_replay"]["detail"])
+        self.assertEqual(c["sift_jtag_selftest"]["evidence"], ["r.json", "tb.v"])
+        self.assertEqual(c["sift_occ_pulse"]["status"], "failed")
+        self.assertEqual((c["sift_tdf_replay"]["status"], c["sift_tdf_replay"]["required"]), ("skipped", False))
+        self.assertNotIn("sift_jtag_scan", c)
+        res["icarus_sample"]["failed"] = 1
+        res["jtag_scan"] = {"replayed": 0, "failed": 0, "reason": "inputs without a boundary cell"}
+        c = replay.checks(res, "r.json")
+        self.assertEqual(c["sift_scan_replay"]["status"], "failed")
+        self.assertEqual(c["sift_jtag_scan"]["status"], "failed")  # nothing replayed is no pass
+
+    def test_no_transition_patterns_with_a_clock_left_out(self):
+        from sipath_sift import atpg
+        db_ = {"constraints": {"clocks": ["clka", "clkb", "sift_shift_clk"]},
+               "occ": {"slow": "sift_shift_clk", "domains": [{"clock": "clka"}]}}
+        r = atpg.transition(None, {}, None, None, [], None, db_, [], [], None)
+        self.assertIn("clkb have no clock control", r["skipped"])
+
+    def test_report_section(self):
+        from sipath import registry
+        from sipath_sift import runreport
+        self.assertIs(registry.REPORT_SECTIONS.get("DFT"), runreport.section)
+        d = tempfile.mkdtemp()
+        md = os.path.join(d, "sift_replay", "0", "sift_report.md")
+        os.makedirs(os.path.dirname(md))
+        with open(md, "w") as fh:
+            fh.write("# SiFT report: top\n\n## DFT verification: FAILED (pattern replay)\n\n| item | status | detail |\n"
+                     "|---|---|---|\n| pattern replay | failed | 1 of 2 |\n\n## Design rules\n\nnone\n")
+        run = {"workdir": d, "chain": [{"id": "sift_atpg.0", "step": "sift_atpg", "metrics": {}},
+                                       {"id": "sift_replay.0", "step": "sift_replay",
+                                        "outputs": {"reports": {"sift": md}}}]}
+        s = runreport.section(run)
+        self.assertTrue(s.startswith("SiFT's verdict: **FAILED (pattern replay)** (sift_replay.0)."), s)
+        self.assertIn("| pattern replay | failed | 1 of 2 |", s)
+        self.assertNotIn("Design rules", s)
+        self.assertIn("[sift_replay/0/sift_report.md](sift_replay/0/sift_report.md)", s)
+        self.assertIsNone(runreport.section({"chain": [{"id": "synth.0", "step": "synth"}]}))
+        s = runreport.section({"chain": [{"id": "sift_atpg.0", "step": "sift_atpg",
+                                          "metrics": {"sift_patterns": 36, "sift_test_coverage": 98.58}}]})
+        self.assertIn("36 stuck-at patterns, test coverage 98.58 %", s)
 
 
 class Reference(unittest.TestCase):

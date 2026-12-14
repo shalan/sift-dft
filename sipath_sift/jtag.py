@@ -550,6 +550,12 @@ def scan_streams(mdl, cells: list[dict], ports, outputs: bool = True) -> dict:
     return {"length": T, "tdi": tdi, "tdo": tdo}
 
 
+def at_speed_window_ns(tck_ns: float, fast_ns: float, settle: int) -> float:
+    """How long scan enable must stay low under SCAN_AS: the clock control's ``settle`` functional periods and one
+    TCK more (``RUNTEST``'s minimum time in the SVF, so a tester on another TCK keeps it)."""
+    return settle * fast_ns + tck_ns
+
+
 def at_speed_idle(tck_ns: float, fast_ns: float, settle: int) -> int:
     """Run-Test/Idle cycles after each SDR under SCAN_AS: scan enable is low for 5 TCK periods plus these (Exit1-DR
     to the next Shift-DR), which must hold the clock control's ``settle`` functional periods and one TCK more."""
@@ -567,12 +573,13 @@ def _hex(bits: str, care: bool = False) -> str:
 
 
 def svf(top: str, streams: dict, tck_period_ns: float = 100.0, title: str = "", ir: str = SCAN_IR,
-        idle: int = 0, clocks: dict | None = None) -> str:
+        idle: int = 0, clocks: dict | None = None, min_idle_ns: float | None = None) -> str:
     """Serial Vector Format: reset the TAP (TRST and five TMS), load SCAN (or ``ir``), then one SDR per pattern (the
     last unloads only): each SDR's Capture-DR is the capture of the pattern loaded before it. ``idle``: TCK cycles
-    in Run-Test/Idle after each SDR (RUNTEST). ``clocks``: {port: period in ns} of functional clocks the tester
-    runs free all along (SCAN_AS: the clock controls take their pulses from them), stated in comments: SVF has
-    no other way to say it."""
+    in Run-Test/Idle after each SDR (RUNTEST). ``min_idle_ns``: the least time in Run-Test/Idle as well
+    (``RUNTEST n TCK t SEC``): SCAN_AS's capture window at any TCK, the TAP's walk from Exit1-DR not counted.
+    ``clocks``: {port: period in ns} of functional clocks the tester runs free all along (SCAN_AS: the clock
+    controls take their pulses from them), stated in comments: SVF has no other way to say it."""
     T = streams["length"]
     kind = "transition (launch-on-capture, SCAN_AS)" if ir == SCAN_AS_IR else "stuck-at"
     L = [f"! {title or top}: {kind} scan patterns through the TAP (SiFT)",
@@ -588,8 +595,8 @@ def svf(top: str, streams: dict, tck_period_ns: float = 100.0, title: str = "", 
         else:
             L.append(f"! pattern {p - 1}" + (" unload" if p == len(streams["tdi"]) - 1 else f", load {p}"))
             L.append(f"SDR {T} TDI ({_hex(ti)}) TDO ({_hex(to)}) MASK ({_hex(to, True)});")
-        if idle and p < len(streams["tdi"]) - 1:
-            L.append(f"RUNTEST {idle} TCK;")
+        if (idle or min_idle_ns) and p < len(streams["tdi"]) - 1:
+            L.append(f"RUNTEST {idle} TCK" + (f" {min_idle_ns * 1e-9:.3E} SEC" if min_idle_ns else "") + ";")
     L.append("STATE RESET;")
     return "\n".join(L) + "\n"
 
