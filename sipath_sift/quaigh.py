@@ -91,7 +91,7 @@ def atpg(ctx, g, order: list[str], holds: dict, masks: list[str], clocks: list[s
         from . import compress
         with open(cut_v[:-2] + ".full.v", "w") as fh:
             fh.write(text)
-        text, _ = compress.view(text, codec["chains"], cmap.ff, codec["pins"], codec["m"])
+        text, _ = compress.view(text, codec["chains"], cmap.ff, codec["pins"], codec["m"], lfsr=codec.get("lfsr"))
     with open(cut_v, "w") as fh:
         fh.write(text)
     with open(ys, "w") as fh:

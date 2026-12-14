@@ -117,7 +117,8 @@ def sift_atpg(ctx):
         holds.setdefault(clk, 0)
     codec = None
     if db_.get("compress"):  # the codec folded into the test view: ATPG gives the scan pins' bits
-        codec = {"chains": db_["chains"], "pins": db_["compress"]["chain_pins"], "m": len(db_["ports"]["si"])}
+        codec = {"chains": db_["chains"], "pins": db_["compress"]["chain_pins"], "m": len(db_["ports"]["si"]),
+                 "lfsr": compress.lfsr_of(db_["compress"])}
     cmap, blif, tv, log, t_atpg = run_atpg(ctx, g, order, holds, db_["constraints"].get("mask_outputs") or [],
                                            db_["constraints"].get("clocks") or [], liberty_files(ctx)[0],
                                            int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"), codec=codec)
@@ -180,7 +181,8 @@ def sift_atpg(ctx):
                    "trailing": len(cmap.trailing) if len(cmap.trailing) < len(order) else 0}
     if codec:
         db_["atpg"]["compression"] = {"chains": len(db_["chains"]), "scan_pins": codec["m"],
-                                      "shift_length": max(ch["length"] for ch in db_["chains"]),
+                                      "shift_length": compress.shifts(db_["chains"], codec["lfsr"]),
+                                      "decompressor": "lfsr" if codec["lfsr"] else "broadcast",
                                       **({"lost": fr["compression_lost"]} if fr and "compression_lost" in fr else {})}
     if fr:
         db_["atpg"]["faults"] = fr

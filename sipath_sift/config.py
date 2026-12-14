@@ -77,9 +77,16 @@ REPLAY = {
     "jtag_sample": F("int", "with the chains through JTAG: patterns replayed through the TAP (0: all); default 8"),
 }
 COMPRESSION = {
-    "chains": F("int", "internal scan chains behind the chains.max scan-in and scan-out pins: chain c is fed by "
-                "scan-in pin c mod chains.max (broadcast) and XORed into scan-out pin c mod chains.max (compactor); "
-                "0 or unset: no compression"),
+    "chains": F("int", "internal scan chains behind the chains.max scan-in and scan-out pins, fed by the "
+                "decompressor and XORed into scan-out pin c mod chains.max (compactor); 0 or unset: no compression"),
+    "decompressor": F("str", "lfsr: the scan-in pins feed an LFSR whose phase shifter feeds the chains (each load "
+                      "starts with warmup shifts); broadcast: chain c is fed by scan-in pin c mod chains.max; "
+                      "default lfsr", choices=("lfsr", "broadcast")),
+    "lfsr_bits": F("int", "decompressor lfsr: the LFSR's stages (8, 12, 16, 20, 24, 28, 32, 40, 48 or 64); "
+                   "default 24"),
+    "warmup": F("int", "decompressor lfsr: shifts at the start of each load before the chains' bits depend on "
+                "every pin (so the load is this much longer than the longest chain); default lfsr_bits / "
+                "(1.5 x chains.max), rounded up"),
     "x_mask": F("bool", "a mask bit per internal chain, loaded with each pattern through pins.mask, that takes the "
                 "chain out of its compactor while the response is unloaded (for unknown values; SiFT's patterns "
                 "have none, so every mask bit is 0); default false"),
@@ -141,7 +148,7 @@ DEFAULTS = {
              "transition_sat_conflicts": 10000, "jobs": None},
     "at_speed": {"mode": "external", "period": None, "domains": None},
     "replay": {"sample": 0, "jobs": None, "simulator": "verilator", "icarus_sample": 64, "period": 100, "jtag_sample": 8},
-    "compression": {"chains": None, "x_mask": False},
+    "compression": {"chains": None, "x_mask": False, "decompressor": "lfsr", "lfsr_bits": 24, "warmup": None},
     "timing": {"shift_period": None, "io_delay": 0.2, "modes": ["shift", "capture"]},
     "boundary_scan": {"enable": False, "exclude": [], "include": None},
     "tap": {"pins": {**{k: k for k in ("tck", "tms", "tdi", "tdo", "trst_n")}, "tdo_oeb": None}, "idcode": "0x00000001",
@@ -192,6 +199,16 @@ def settings(design) -> dict:
                                 ("no chains.test_time_ms", bool(s["chains"]["test_time_ms"]))) if bad]
         if why:
             raise ValueError(f"extensions.sift.compression works with {', '.join(why)} for now")
+        if (s["compression"]["decompressor"] or "lfsr") == "lfsr":
+            from .compress import POLYS
+            bits = int(s["compression"]["lfsr_bits"] or 24)
+            if bits not in POLYS:
+                raise ValueError(f"extensions.sift.compression.lfsr_bits: {bits}; known: {sorted(POLYS)}")
+            if ports > bits:
+                raise ValueError(f"extensions.sift.compression.lfsr_bits: {bits} stages for {ports} scan pins: "
+                                 "at least one stage per pin")
+            if s["compression"]["warmup"] is not None and int(s["compression"]["warmup"]) < 0:
+                raise ValueError("extensions.sift.compression.warmup: at least 0")
     bad = [m for m in s["timing"]["modes"] or [] if m not in ("shift", "capture")]
     if bad:
         raise ValueError(f"extensions.sift.timing.modes: {bad}; known: shift, capture")

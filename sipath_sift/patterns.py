@@ -42,7 +42,7 @@ class Model:
     inputs: list  # [(port bit, role, held value or None)] role: clock|fast|se|si|pi|held|tie
     outputs: list  # [(port bit, role)] role: so|po|x
     chains: list  # [{"si", "so", "length", "cells", "inverted": [indices of inverting links]}]
-    L: int
+    L: int  # shifts per load: the longest chain (plus the LFSR decompressor's warm-up)
     patterns: list = field(default_factory=list)  # [{"load": [...], "pi": str, "po": str, "unload": [...]}]
     pulses: int = 1  # capture pulses: 1 (stuck-at) or 2 (launch-on-capture, at fast_period)
     fast_period: float | None = None  # ns
@@ -50,7 +50,7 @@ class Model:
     settle: int = 0  # on-chip clock control: periods F of the free-running functional clock per capture
     scan_in: list | None = None  # scan compression: the scan-in pins (and the mask pin), one load string each
     scan_out: list | None = None  # scan compression: the scan-out pins, one unload string each
-    compressed: dict | None = None  # scan compression: {"chains", "pins", "mask"}
+    compressed: dict | None = None  # scan compression: {"chains", "pins", "mask", "lfsr": {"bits", "warmup"}}
 
     @property
     def si_pins(self) -> list[str]:
@@ -131,7 +131,8 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
                 outputs.append((b, "so" if b in so_used else "po" if b in po_k else "x"))
             elif not g.floating(b):  # an inout pad nothing uses stays unconnected
                 raise ValueError(f"inout port {b}: not supported")
-    L = max(ch["length"] for ch in chains)
+    lfsr = (cmp_ or {}).get("lfsr")
+    L = max(ch["length"] for ch in chains) + (int(lfsr["warmup"]) if lfsr else 0)
     mod = Model(g.mod.name, float(period), inputs, outputs, chains, L)
     if cmp_:
         have = {n for n, _, _ in inputs} | {n for n, _ in outputs}
@@ -139,7 +140,8 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
         if gone:
             raise ValueError(f"scan compression: the netlist has no scan pins {gone[:4]}")
         mod.scan_in, mod.scan_out = si_pins, so_pins
-        mod.compressed = {"chains": len(chains), "pins": len(so_pins), "mask": cmp_.get("mask")}
+        mod.compressed = {"chains": len(chains), "pins": len(so_pins), "mask": cmp_.get("mask"),
+                          **({"lfsr": {"bits": lfsr["bits"], "warmup": lfsr["warmup"]}} if lfsr else {})}
     if tdf:
         mod.pulses, mod.fast_period, mod.kind = 2, float(pat["period_ns"]), "transition"
         if occ:
@@ -159,7 +161,8 @@ def model(g, db_: dict, pat: dict, chains: list[dict], period: float = 100.0) ->
     if cmp_:
         from . import compress
         cp = pat["compress"]
-        st = compress.streams(chains, cp["chain_pins"], int(cp["m"]), ins, outs, pat["patterns"], pat["responses"])
+        st = compress.streams(chains, cp["chain_pins"], int(cp["m"]), ins, outs, pat["patterns"], pat["responses"],
+                              lfsr=compress.lfsr_of(cmp_))
         for bits, resp, x in zip(pat["patterns"], pat["responses"], st):
             pi = "".join(bits[pos_in[f"sift_pi_{pi_k[b]}"]] for b in pis)
             po = "".join(resp[pos_out[f"sift_po_{po_k[b]}"]] if b in po_k else "X" for b in pos)
@@ -212,9 +215,14 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
           f'  History {{ Ann {{* {len(mod.patterns)} patterns, {len(mod.chains)} chain(s), longest {mod.L} *}} }}',
           "}", "", "Signals {"]
     if mod.compressed:  # the chains are behind a codec: STIL's scan chains (pin to pin) do not describe them
+        lf = mod.compressed.get("lfsr")
+        longest = max(ch["length"] for ch in mod.chains)
+        dec = (f"the scan-in pins feed a {lf['bits']}-bit LFSR (cleared while scan enable is low) whose phase "
+               f"shifter feeds the chains, {mod.L} shifts per load ({lf['warmup']} of warm-up)" if lf else
+               f"scan-in pin k broadcast to chains c = k mod {len(so)}")
         L[-4] = (f'  History {{ Ann {{* {len(mod.patterns)} patterns; scan compression: {len(mod.chains)} internal '
-                 f'chains (longest {mod.L}) behind {len(so)} scan-in and {len(so)} scan-out pins, scan-in pin k '
-                 f'broadcast to chains c = k mod {len(so)}, scan-out pin k the XOR of their scan-outs; each Shift '
+                 f'chains (longest {longest}) behind {len(so)} scan-in and {len(so)} scan-out pins, {dec}, '
+                 f'scan-out pin k the XOR of the scan-outs of chains c = k mod {len(so)}; each Shift '
                  'loads and unloads one bit per pin' + (f'; {si[-1]} shifts in one mask bit per chain (0: the chain '
                  'in its compactor)' if mod.compressed.get("mask") else '') + ' *} }')
     for n, r, _ in mod.inputs:
@@ -295,7 +303,9 @@ def stil(mod: Model, title: str = "", date: str | None = None) -> str:
     setup += ['"_fast" = ' + "0" * len(fast) + ";"] if fast else []
     L += ["MacroDefs {", '  "test_setup" {', '    W "_wft";',
           "    V { " + " ".join(setup + [f"{_q(n)} = {1 - int(v)};" for n, v in fixed]) + " }",
-          "    V { " + " ".join(f"{_q(n)} = {v};" for n, v in fixed) + " }" if fixed else "", "  }", "}", ""]
+          "    V { " + " ".join(f"{_q(n)} = {v};" for n, v in fixed) + " }" if fixed else "",
+          # the LFSR decompressor powers up unknown: one clock with scan enable low clears it
+          "    V { \"_clk\" = " + "P" * len(clocks) + "; }" if clocks and _clears(mod) else "", "  }", "}", ""]
     L += ['Pattern "_patterns" {', '  W "_wft";', '  "setup": Macro "test_setup";']
 
     def scan(pins: list[str], strings: list[str], out: bool) -> str:
@@ -340,6 +350,11 @@ def mem_files(mod: Model) -> dict[str, str]:
         f["po"].append(val(pt["po"]) or "0")
         f["pocare"].append(care(pt["po"]) or "0")
     return {k: "\n".join(v) + "\n" for k, v in f.items()}
+
+
+def _clears(mod: Model) -> bool:
+    """A clear cycle (one clock, scan enable low) before the first load: the LFSR decompressor powers up unknown."""
+    return bool((mod.compressed or {}).get("lfsr"))
 
 
 def _ref(bit: str) -> str:
@@ -418,6 +433,7 @@ def testbench(mod: Model, g) -> str:
     $readmemb({{sift_dir, "/pocare.mem"}}, sift_pocare_mem);
     sift_fails = 0; sift_mism = 0; sift_pof = 0;
     sift_se_r = 0; #({P:g}); sift_setup_r = 0; #({P:g});  // test_setup
+{{clear}}
     for (sift_p = sift_start; sift_p <= sift_last; sift_p = sift_p + 1) begin
       sift_bad = 0;
       // load_unload: load pattern sift_p, unload the response of pattern sift_p-1
@@ -460,6 +476,8 @@ endmodule
     else:
         cap = "        sift_cycle_clock;"
     out[-1] = out[-1].replace("{CAPTURE}", cap)
+    out[-1] = out[-1].replace("{clear}\n", "    sift_cycle_clock;  // the LFSR decompressor powers up unknown: a clock "
+                              "with scan enable low clears it\n" if _clears(mod) else "")
     half = (mod.fast_period or P) / 2
     out[-1] = out[-1].replace("{fast_always}", f"  always #({half:g}) sift_fast_r = ~sift_fast_r;\n" if mod.fast else "")
     return "\n".join(out)

@@ -197,7 +197,7 @@ def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, l
 
 def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: list[str], si: list[str],
                  so: list[str], se: str, cells: dict, prefix: str, mask: str | None = None,
-                 clock: str | None = None) -> list[str]:
+                 clock: str | None = None, lfsr: dict | None = None) -> list[str]:
     """Scan compression's codec (sipath_sift.compress) on the stitched block. ``chains``: [(c, p)]: chain ``c``
     was stitched to the ports ``temp_si[c]`` / ``temp_so[c]`` and goes on scan pin ``p``. A buffer
     ``<prefix>bi_<c>`` from scan-in port ``si[p]`` now drives its first scan-in pins (moved to the net
@@ -206,7 +206,12 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
     single chain). With ``mask`` (a port): the mask shift register ``<prefix>mr_<c>``
     from it on ``clock``, and the hold register ``<prefix>ms_<c>`` that takes it while ``se`` is 0
     (mux ``<prefix>mm_<c>``). ``cells``: compress.tcl_cells. The temporary ports are disconnected (drop_ports
-    removes them) and OpenROAD's scan-chain records point at the pins that replace them. The instances added."""
+    removes them) and OpenROAD's scan-chain records point at the pins that replace them. With ``lfsr``
+    ({"bits", "poly", "inject", "taps": per entry of ``chains``}) the decompressor replaces the buffers: stages
+    ``<prefix>df_<i>`` on ``clock``, each D the AND (``<prefix>dg_<i>``) of ``se`` and the previous stage (stage 0:
+    the feedback XOR tree ``<prefix>dx_<k>`` of the polynomial's stages), XORed (``<prefix>di_<p>``) with scan-in
+    port ``si[p]`` at its injection stage; chain ``c``'s first scan-in pins are driven by ``<prefix>dp_<c>``, the
+    XOR of its three stages (an XOR3, or two XORs ``dp``/``dq``). The instances added."""
     L = ["set __b [ord::get_db_block]; set __db [ord::get_db]; set __o {}",
          "proc __mk {b db m n} { set i [odb::dbInst_create $b [$db findMaster $m] $n]; "
          "if {$i eq \"NULL\"} { error \"cannot make $n ($m)\" }; return $i }",
@@ -219,23 +224,83 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
          "[$__j isPlaced]} { set l [$__j getLocation]; $i setLocation [lindex $l 0] [lindex $l 1]; "
          "$i setPlacementStatus PLACED; return } } }",
          "proc __drv {n} { if {$n eq \"NULL\"} { return NULL }; foreach __i [$n getITerms] { "
-         "if {[$__i isOutputSignal]} { return $__i } }; return NULL }"]
+         "if {[$__i isOutputSignal]} { return $__i } }; return NULL }",
+         "proc __gate {b db m n conns} { set i [__mk $b $db $m $n]; "
+         "foreach {p x} $conns { [$i findITerm $p] connect $x }; return $i }",
+         # place each new instance where a placed neighbour on one of its nets is, until none is left or none moves
+         "proc __placeall {b names} { set todo $names; while {[llength $todo]} { set left {}; "
+         "foreach n $todo { set i [$b findInst $n]; set done 0; foreach __t [$i getITerms] { "
+         "set x [$__t getNet]; if {$x eq \"NULL\"} continue; __place $i $x; "
+         "if {[$i isPlaced]} { set done 1; break } }; if {!$done} { lappend left $n } }; "
+         "if {[llength $left] == [llength $todo]} break; set todo $left } }"]
     buf, xor = cells["buf"], cells["xor"]
+    if mask or lfsr:
+        L.append(f"set __ck [__pnet $__b {q(clock)}]; set __se [__pnet $__b {q(se)}]")
     if mask:
-        L.append(f"set __ck [__pnet $__b {q(clock)}]; set __se [__pnet $__b {q(se)}]; "
-                 f"set __prev [__pnet $__b {q(mask)}]")
+        L.append(f"set __prev [__pnet $__b {q(mask)}]")
+    lfsr_names: list[str] = []
+    if lfsr:  # the register first, its stages' outputs as nets __s(<i>)
+        fl, an = cells["flop"], cells["and"]
+        n = int(lfsr["bits"])
+        for i in range(n):
+            L.append(f"set __s({i}) [__new $__b {q(prefix + f'df_{i}_q')}]")
+        level, k = [f"$__s({e - 1})" for e in lfsr["poly"]], 0
+        while len(level) > 1:  # the feedback: a tree of XORs over the polynomial's stages
+            nxt = []
+            for a in range(0, len(level) - 1, 2):
+                x = f"{prefix}dx_{k}"
+                L.append(f"set __dx{k} [__new $__b {q(x + '_x')}]; __gate $__b $__db {q(xor['master'])} {q(x)} "
+                         f"[list {q(xor['a'])} {level[a]} {q(xor['b'])} {level[a + 1]} {q(xor['x'])} $__dx{k}]")
+                lfsr_names.append(x)
+                nxt.append(f"$__dx{k}")
+                k += 1
+            if len(level) % 2:
+                nxt.append(level[-1])
+            level = nxt
+        fb = level[0]
+        inj = {int(s_): p for p, s_ in enumerate(lfsr["inject"])}
+        for i in range(n):
+            src = fb if i == 0 else f"$__s({i - 1})"
+            if i in inj:
+                p, di = inj[i], f"{prefix}di_{inj[i]}"
+                L.append(f"set __di [__new $__b {q(di + '_x')}]; __gate $__b $__db {q(xor['master'])} {q(di)} "
+                         f"[list {q(xor['a'])} {src} {q(xor['b'])} [__pnet $__b {q(si[p])}] {q(xor['x'])} $__di]")
+                lfsr_names.append(di)
+                src = "$__di"
+            dg, df = f"{prefix}dg_{i}", f"{prefix}df_{i}"
+            L.append(f"set __dg [__new $__b {q(dg + '_x')}]; __gate $__b $__db {q(an['master'])} {q(dg)} "
+                     f"[list {q(an['a'])} $__se {q(an['b'])} {src} {q(an['x'])} $__dg]; "
+                     f"__gate $__b $__db {q(fl['master'])} {q(df)} "
+                     f"[list {q(fl['clk'])} $__ck {q(fl['d'])} $__dg {q(fl['q'])} $__s({i})]")
+            lfsr_names += [dg, df]
     leaves: dict[int, list[str]] = {}
-    for c, p in chains:
-        bi = f"{prefix}bi_{c}"
+    for e, (c, p) in enumerate(chains):
         # the first scan-in pins move to a net of their own: the temporary port may still be written, on its net
         L.append(f"set __h0 [__pnet $__b {q(temp_si[c])}]; [$__b findBTerm {q(temp_si[c])}] disconnect; "
                  f"set __h [__new $__b {q(prefix + 'h_' + str(c))}]; "
-                 "foreach __it [$__h0 getITerms] { $__it disconnect; $__it connect $__h }; "
-                 f"set __g [__mk $__b $__db {q(buf['master'])} {q(bi)}]; "
-                 f"[$__g findITerm {q(buf['a'])}] connect [__pnet $__b {q(si[p])}]; "
-                 f"[$__g findITerm {q(buf['x'])}] connect $__h; __place $__g $__h; lappend __o {q(bi)}; "
+                 "foreach __it [$__h0 getITerms] { $__it disconnect; $__it connect $__h }")
+        if lfsr:  # the phase shifter: the XOR of three stages
+            a, b, d = (f"$__s({x})" for x in lfsr["taps"][e])
+            dp, dq = f"{prefix}dp_{c}", f"{prefix}dq_{c}"
+            if "xor3" in cells:
+                x3 = cells["xor3"]
+                L.append(f"set __g [__gate $__b $__db {q(x3['master'])} {q(dp)} [list {q(x3['a'])} {a} "
+                         f"{q(x3['b'])} {b} {q(x3['c'])} {d} {q(x3['x'])} $__h]]; __place $__g $__h; "
+                         f"lappend __o {q(dp)}")
+            else:
+                L.append(f"set __pq [__new $__b {q(dp + '_x')}]; set __g [__gate $__b $__db {q(xor['master'])} "
+                         f"{q(dq)} [list {q(xor['a'])} $__pq {q(xor['b'])} {d} {q(xor['x'])} $__h]]; "
+                         f"__place $__g $__h; set __g2 [__gate $__b $__db {q(xor['master'])} {q(dp)} [list "
+                         f"{q(xor['a'])} {a} {q(xor['b'])} {b} {q(xor['x'])} $__pq]]; __place $__g2 $__pq; "
+                         f"lappend __o {q(dp)} {q(dq)}")
+        else:
+            bi = f"{prefix}bi_{c}"
+            L.append(f"set __g [__mk $__b $__db {q(buf['master'])} {q(bi)}]; "
+                     f"[$__g findITerm {q(buf['a'])}] connect [__pnet $__b {q(si[p])}]; "
+                     f"[$__g findITerm {q(buf['x'])}] connect $__h; __place $__g $__h; lappend __o {q(bi)}")
+        L.append(
                  f"set __z [__pnet $__b {q(temp_so[c])}]; [$__b findBTerm {q(temp_so[c])}] disconnect; "
-                 f"set __leaf_{c} $__z; set __hd({c}) [$__g findITerm {q(buf['x'])}]; set __zd({c}) [__drv $__z]")
+                 f"set __leaf_{c} $__z; set __hd({c}) [__drv $__h]; set __zd({c}) [__drv $__z]")
         if mask:
             fl, mx, an = cells["flop"], cells["mux"], cells["andn"]
             mr, ms, mm, mk = (f"{prefix}{x}_{c}" for x in ("mr", "ms", "mm", "mk"))
@@ -286,6 +351,8 @@ def insert_codec(s, chains: list[tuple[int, int]], temp_si: list[str], temp_so: 
     L.append("foreach __c [[$__b getDft] getScanChains] { "
              "if {![regexp {(\\d+)$} [$__c getName] -> __k] || ![info exists __hd($__k)]} continue; "
              "$__c setScanIn $__hd($__k); if {$__zd($__k) ne \"NULL\"} { $__c setScanOut $__zd($__k) } }")
+    if lfsr:  # the register goes where the phase shifters it feeds went
+        L.append(f"__placeall $__b {qlist(lfsr_names)}; lappend __o {' '.join(q(x) for x in lfsr_names)}")
     L += ["global_connect", "detailed_placement", "set __o"]
     return tcl_parse(s.value("\n".join(L)))
 
