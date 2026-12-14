@@ -67,6 +67,10 @@ sipath does not depend on it. It brings its own tools image.
 - ATPG through the codec, a SAT top-up for the faults Quaigh misses, and every
   fault lost to compression counted against coverage. On picorv32: 11.3× less
   test data and 31× less test time, with no coverage lost.
+- Together with transition faults, on-chip clock control, a test-time target
+  and JTAG access (TDI feeds the decompressor, the compactor TDO). On picorv32
+  with transition faults: 99.82 % against 99.99 % without compression
+  ([with SiFT's other features](docs/sift.md#with-sifts-other-features)).
 
 **Verification and signoff**
 
@@ -151,9 +155,9 @@ Every attempt records `sift_*` metrics.
 
 Milestones M0 (foundation) to M3 (pattern quality and at-speed) are done, and
 M4's goal, scan compression with 10× less test data and at most 0.5 pp of
-coverage lost on picorv32, is met. Next: compression together with JTAG
-access, clock control and transition faults, then M5 (memory BIST, IEEE
-1500/1687, diagnosis, test points). See [STATUS.md](STATUS.md).
+coverage lost on picorv32, is met, and compression works together with JTAG
+access, clock control, transition faults and a test-time target. Next: M5
+(memory BIST, IEEE 1500/1687, diagnosis, test points). See [STATUS.md](STATUS.md).
 
 It is tested on sky130 hd only. See [limits](docs/sift.md#limits).
 

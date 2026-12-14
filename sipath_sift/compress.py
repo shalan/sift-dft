@@ -227,17 +227,22 @@ def shifts(chains: list[dict], lfsr: dict | None = None) -> int:
 
 
 def view(text: str, chains: list[dict], ff: list[str], pins: list[int], m: int, top: str = "sift_cut",
-         lfsr: dict | None = None) -> tuple[str, dict]:
+         lfsr: dict | None = None, pi_from: dict | None = None, fixed: dict | None = None) -> tuple[str, dict]:
     """The test view ``text`` (sipath_sift.cut) with the codec folded in: one input ``sift_ci_<p>_<t>`` per scan-in
     pin and shift, every ``sift_ppi_<k>`` a wire driven by what its cell is loaded with (the pin's input for the
     shift that loads it, or with ``lfsr`` the XOR of the inputs the LFSR's phase shifter combines for it), every
     ``sift_ppo_<k>`` a wire, and one output per scan-out pin and shift, the XOR of what it shows (inverted where the
     chains' links invert). ``ff``: the view's flip-flop order (CutMap.ff); ``pins``: each chain's scan pin (of
-    ``m``); ``lfsr``: {"plan", "taps" (per chain), "warmup"}. Returns (text, {"L": shifts per load, "inputs",
-    "outputs"})."""
+    ``m``); ``lfsr``: {"plan", "taps" (per chain), "warmup"}. Through JTAG (the decompressor fed from TDI, the
+    boundary register too): ``pi_from`` {k: (pin, shift)}: primary input ``sift_pi_<k>`` is that scan-in bit (a
+    wire, no input of its own); ``fixed`` {(pin, shift): 0/1}: scan-in bits a boundary cell of a held input pins
+    down (constants, no input). Returns (text, {"L": shifts per load, "inputs", "outputs"})."""
     k_of = {inst: k for k, inst in enumerate(ff)}
     S = shifts(chains, lfsr)
-    ins = [f"sift_ci_{p}_{t}" for p in range(m) for t in range(S)]
+    fixed = dict(fixed or {})
+    pi_from = dict(pi_from or {})
+    every = [f"sift_ci_{p}_{t}" for p in range(m) for t in range(S)]  # the symbolic run's variable numbering
+    ins = [f"sift_ci_{p}_{t}" for p in range(m) for t in range(S) if (p, t) not in fixed]
     feed = None
     if lfsr:  # symbolic run: input p*S+t is bit p*S+t of each linear form
         feed = lfsr_run(lfsr["plan"], lfsr["taps"], [[1 << (p * S + t) for t in range(S)] for p in range(m)], S)
@@ -252,7 +257,7 @@ def view(text: str, chains: list[dict], ff: list[str], pins: list[int], m: int, 
                 drive[k] = ([f"sift_ci_{p}_{t}"], par_in[j])
             else:
                 e = feed[t][c]
-                drive[k] = ([ins[i] for i in range(len(ins)) if e >> i & 1], par_in[j])
+                drive[k] = ([every[i] for i in range(len(every)) if e >> i & 1], par_in[j])
             terms.setdefault((p, n - 1 - j), []).append((k, par_out[j]))  # the last cell comes out first
     outs = [f"sift_co_{p}_{t}" for p in range(m) for t in range(S) if (p, t) in terms]
     m_hdr = re.search(r"module\s+" + re.escape(top) + r"\s*\((.*?)\);", text, re.S)
@@ -261,9 +266,16 @@ def view(text: str, chains: list[dict], ff: list[str], pins: list[int], m: int, 
     end = text.find("endmodule", m_hdr.end())
     body = text[m_hdr.end():end]
     ports = [x.strip() for x in m_hdr.group(1).split(",") if x.strip()]
-    ports = [x for x in ports if not x.startswith(("sift_ppi_", "sift_ppo_"))] + ins + outs
+    tied = {f"sift_pi_{k}" for k in pi_from}
+    ports = [x for x in ports if not x.startswith(("sift_ppi_", "sift_ppo_")) and x not in tied] + ins + outs
     body = re.sub(r"^(\s*)(?:input|output)(\s+sift_pp[io]_\d+\s*;)", r"\1wire\2", body, flags=re.M)
+    for x in sorted(tied):
+        body, n = re.subn(r"^(\s*)input(\s+" + x + r"\s*;)", r"\1wire\2", body, flags=re.M)
+        if not n:
+            raise ValueError(f"test view: no input {x}")
     add = [f"  input {x};" for x in ins] + [f"  output {x};" for x in outs]
+    add += [f"  wire sift_ci_{p}_{t};\n  assign sift_ci_{p}_{t} = 1'b{int(v)};" for (p, t), v in sorted(fixed.items())]
+    add += [f"  assign sift_pi_{k} = sift_ci_{p}_{t};" for k, (p, t) in sorted(pi_from.items())]
     for k in sorted(drive):
         src, inv = drive[k]
         expr = _xor_tree(src, f"sift_dx_{k}", add)
@@ -278,21 +290,22 @@ def view(text: str, chains: list[dict], ff: list[str], pins: list[int], m: int, 
 
 
 def streams(chains: list[dict], pins: list[int], m: int, ins: list[str], outs: list[str], patterns: list[str],
-            responses: list[str], lfsr: dict | None = None) -> list[dict]:
+            responses: list[str], lfsr: dict | None = None, fixed: dict | None = None) -> list[dict]:
     """Per pattern the pin streams, ``S`` shifts each (``shifts``): ``load`` (one string per scan-in pin) and
     ``unload`` (one per scan-out pin, the response of that pattern, shifted out while the next pattern loads;
     after the last, while zeros load), first character first. A chain ``n`` long shows its cells for the first
-    ``n`` shifts, then what the next load feeds it (``chain_feed``). ``ins``/``outs``: the view's input and output
-    order (``view``)."""
+    ``n`` shifts, then what the next load feeds it (``chain_feed``); ``unload_end`` the same response as if zeros
+    loaded next (the last pattern of a run that stops before the others). ``ins``/``outs``: the view's input and output
+    order (``view``); ``fixed``: the view's constant scan-in bits {(pin, shift): 0/1} (its ``fixed``)."""
     S = shifts(chains, lfsr)
     pos_in = {x: k for k, x in enumerate(ins)}
     pos_out = {x: k for k, x in enumerate(outs)}
-    loads = [["".join(bits[pos_in[f"sift_ci_{p}_{t}"]] for t in range(S)) for p in range(m)] for bits in patterns]
+    fixed = dict(fixed or {})
+    loads = [["".join(str(fixed[(p, t)]) if (p, t) in fixed else bits[pos_in[f"sift_ci_{p}_{t}"]]
+                      for t in range(S)) for p in range(m)] for bits in patterns]
     tails = [(p, ch["length"], parities(ch)[2]) for ch, p in zip(chains, pins)]
     feeds = [chain_feed(lfsr, pins, ld, S) for ld in loads] + [["0" * S] * len(chains)]
-    out = []
-    for j, resp in enumerate(responses):
-        nxt = feeds[j + 1]
+    def unload(resp, nxt):
         unl = []
         for p in range(m):
             s = []
@@ -304,8 +317,23 @@ def streams(chains: list[dict], pins: list[int], m: int, ins: list[str], outs: l
                         v ^= int(nxt[c][t - n]) ^ tot
                 s.append(str(v))
             unl.append("".join(s))
-        out.append({"load": loads[j], "unload": unl})
-    return out
+        return unl
+    return [{"load": loads[j], "unload": unload(resp, feeds[j + 1]), "unload_end": unload(resp, feeds[-1])}
+            for j, resp in enumerate(responses)]
+
+
+def tdi_bits(cells: list[dict], S: int) -> dict[str, int]:
+    """Through the TAP (access: jtag|both) TDI feeds the decompressor and the boundary register alike: after a load
+    of ``S`` shifts the boundary cell next to TDI (``cell`` 0) holds the last bit. {input bit: the shift whose
+    scan-in bit its cell holds} for the input cells (sipath_sift.jtag.plan's ``cells``)."""
+    if len(cells) > S:
+        raise ValueError(f"scan compression through JTAG: {len(cells)} boundary cells but loads of {S} shifts")
+    return {c["bit"]: S - 1 - int(c["cell"]) for c in cells if c["dir"] == "input"}
+
+
+def fixed_of(rec: dict | None) -> dict:
+    """The constant scan-in bits of patterns.json's ``compress`` record: {(pin, shift): 0/1}."""
+    return {(int(p), int(t)): int(v) for p, t, v in (rec or {}).get("fixed") or []}
 
 
 def mask_stream(L: int) -> str:

@@ -91,7 +91,14 @@ def atpg(ctx, g, order: list[str], holds: dict, masks: list[str], clocks: list[s
         from . import compress
         with open(cut_v[:-2] + ".full.v", "w") as fh:
             fh.write(text)
-        text, _ = compress.view(text, codec["chains"], cmap.ff, codec["pins"], codec["m"], lfsr=codec.get("lfsr"))
+        pi_from, fixed = {}, {}
+        if codec.get("tdi"):  # through the TAP: the boundary cell of input bit b holds scan-in bit tdi[b]
+            tdi = codec["tdi"]
+            pi_from = {k: (0, tdi[b]) for k, b in enumerate(cmap.pi) if b in tdi}
+            fixed = {(0, t): int(cmap.held[b]) for b, t in tdi.items() if b in cmap.held}
+        codec["fixed"] = sorted([p, t, v] for (p, t), v in fixed.items())
+        text, _ = compress.view(text, codec["chains"], cmap.ff, codec["pins"], codec["m"], lfsr=codec.get("lfsr"),
+                                pi_from=pi_from, fixed=fixed)
     with open(cut_v, "w") as fh:
         fh.write(text)
     with open(ys, "w") as fh:

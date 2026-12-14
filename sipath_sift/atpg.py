@@ -53,7 +53,7 @@ def at_speed_period(ctx, s: dict, clocks) -> float:
     return min(c["period"] for c in mine)
 
 
-def transition(ctx, s: dict, lib, g, order, cmap, db_: dict, ins, outs, image) -> dict:
+def transition(ctx, s: dict, lib, g, order, cmap, db_: dict, ins, outs, image, codec=None, pin_side=()) -> dict:
     """sift_atpg's launch-on-capture patterns (sipath_sift.faults_tdf): the summary for sift.json, or
     {"skipped": why} for a design they are not made for yet."""
     clocks = db_["constraints"].get("clocks") or []
@@ -71,7 +71,10 @@ def transition(ctx, s: dict, lib, g, order, cmap, db_: dict, ins, outs, image) -
         period = at_speed_period(ctx, s, domains)
         t0 = time.time()
         res = faults_tdf.run(ctx, lib, g, order, cmap, db_["ports"]["se"], ins, outs, clocks, period, s["atpg"],
-                             image=image, jobs=int(s["atpg"].get("jobs") or 8))
+                             image=image, jobs=int(s["atpg"].get("jobs") or 8),
+                             codec={"m": codec["m"], "chain_pins": codec["pins"], "fixed": codec["fixed"]}
+                             if codec else None,
+                             pin_side=pin_side)
         res["seconds"] = round(time.time() - t0, 1)
         return res
     except faults_tdf.Unsupported as e:
@@ -119,7 +122,12 @@ def sift_atpg(ctx):
     if db_.get("compress"):  # the codec folded into the test view: ATPG gives the scan pins' bits
         codec = {"chains": db_["chains"], "pins": db_["compress"]["chain_pins"], "m": len(db_["ports"]["si"]),
                  "lfsr": compress.lfsr_of(db_["compress"])}
-    cmap, blif, tv, log, t_atpg = run_atpg(ctx, g, order, holds, db_["constraints"].get("mask_outputs") or [],
+        if db_["compress"].get("tdi_fed"):  # through the TAP: the inputs' boundary cells hold the load's last bits
+            codec["tdi"] = compress.tdi_bits(db_["jtag"]["cells"], compress.shifts(db_["chains"], codec["lfsr"]))
+    masks = list(db_["constraints"].get("mask_outputs") or [])
+    if codec and codec.get("tdi") and access.virtual(db_):  # access: jtag: the compactor alone feeds TDO, so no
+        masks += [c["bit"] for c in db_["jtag"]["cells"] if c["dir"] == "output"]  # output is ever compared
+    cmap, blif, tv, log, t_atpg = run_atpg(ctx, g, order, holds, masks,
                                            db_["constraints"].get("clocks") or [], liberty_files(ctx)[0],
                                            int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"), codec=codec)
     ins, outs = blif_ports(blif)
@@ -143,15 +151,15 @@ def sift_atpg(ctx):
     top_up = s["atpg"].get("top_up")
     if top_up is None:  # by default with a decompressor, where Quaigh misses faults SAT finds tests for
         top_up = (db_.get("compress") or {}).get("decompressor") == "lfsr"
+    side = (compress.pin_side(g, list(db_["ports"]["si"]) + ([db_["ports"]["mask"]] if db_["ports"].get("mask")
+                                                             else []), db_["ports"]["so"]) if codec else set())
     if s["atpg"].get("faults", True) and pats:
         t0 = time.time()
         fr = faults.grade(ctx, lib, g, order, cmap.held, db_["ports"]["se"], cmap.masked, ins, pats,
                           clocks=db_["constraints"].get("clocks") or [], image=image,
                           conflicts=int(s["atpg"].get("sat_conflicts") or 100000),
                           compaction=bool(s["atpg"].get("compact", True)),
-                          pin_side=compress.pin_side(g, list(db_["ports"]["si"]) + ([db_["ports"]["mask"]]
-                                                     if db_["ports"].get("mask") else []), db_["ports"]["so"])
-                          if codec else (), top_up=bool(top_up), seed=int(ctx.params.get("seed") or 1))
+                          pin_side=side, top_up=bool(top_up), seed=int(ctx.params.get("seed") or 1))
         added = fr.pop("added", None)
         if added:  # the top-up's patterns: their responses from Quaigh's simulator, like the others
             tv = ctx.path("quaigh_topup.patterns")
@@ -169,10 +177,12 @@ def sift_atpg(ctx):
         if keep is not None:
             fr["compaction"] = {"before": len(pats), "after": len(keep)}
             pats, resps = [pats[j] for j in keep], [resps[j] for j in keep]
-    tdf = transition(ctx, s, lib, g, order, cmap, db_, ins, outs, image) if s["atpg"].get("transition") else None
+    tdf = (transition(ctx, s, lib, g, order, cmap, db_, ins, outs, image, codec, side)
+           if s["atpg"].get("transition") else None)
     result = {"engine": "quaigh", "inputs": ins, "outputs": outs, "map": cmap.to_json(),
               "patterns": pats, "responses": resps,
-              **({"compress": {"m": codec["m"], "chain_pins": codec["pins"]}} if codec else {})}
+              **({"compress": {"m": codec["m"], "chain_pins": codec["pins"], "fixed": codec["fixed"]}}
+                 if codec else {})}
     ppath = ctx.path("patterns.json")
     with open(ppath, "w") as fh:
         json.dump(result, fh)

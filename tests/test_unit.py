@@ -594,6 +594,14 @@ class TestTime(unittest.TestCase):
         self.assertEqual((r["chains"], r["length"], r["met"]), (4, 25, True))  # 0.0285 ms; 3 chains: 0.0374
         r = steps.fewest_chains(Plan(), 8, "no_mix", "se", "si_{}", "so_{}", 100, 10, 100.0, 0.001)
         self.assertEqual((r["chains"], r["met"]), (8, False))
+        # scan compression: internal chains from 3 (two scan pins) up, each load 6 shifts of warm-up longer: 4
+        # chains of 25 take (10 * 32 + 31) * 1e-4 = 0.0351 ms, 5 of 20: 0.0298 ms
+        r = steps.fewest_chains(Plan(), 8, "no_mix", "se", "si_{}", "so_{}", 100, 10, 100.0, 0.03, lo=3,
+                                shifts=lambda L: L + 6)
+        self.assertEqual((r["chains"], r["length"], r["met"]), (5, 20, True))
+        s = {"compression": {"decompressor": "lfsr", "lfsr_bits": 24, "warmup": None}}
+        self.assertEqual(steps.codec_shifts(s, {}, 2)(40), 48)
+        self.assertEqual(steps.codec_shifts(s, {"jtag": {"scan": True, "cells": [{}] * 60}}, 1)(40), 60)
 
 
 class Report(unittest.TestCase):
@@ -773,6 +781,25 @@ class JtagScan(unittest.TestCase):
         self.assertEqual(st["length"], 6)
         self.assertEqual(st["tdi"], ["110010", "001001", "000000"])
         self.assertEqual(st["tdo"], ["XXXXXX", "0111XX", "1000XX"])
+
+    def test_streams_through_the_codec(self):  # TDI feeds the decompressor and the boundary register alike
+        from types import SimpleNamespace
+        from sipath_sift import compress, jtag
+        self.assertEqual(compress.tdi_bits(self.CELLS, 4), {"d[0]": 3, "d[1]": 2})  # cell 0 holds the last bit
+        with self.assertRaises(ValueError):
+            compress.tdi_bits(self.CELLS, 2)  # a load shorter than the boundary register
+        # loads of 4 shifts: d[0] is the load's bit 3, d[1] its bit 2
+        mdl = SimpleNamespace(pi=["d[0]", "d[1]"], po=["q"], inputs=[], chains=[{"length": 2}] * 3, L=4,
+                              compressed={"chains": 3, "pins": 1},
+                              patterns=[{"load": ["0110"], "pi": "01", "unload": ["1001"], "po": "1"},
+                                        {"load": ["1101"], "pi": "10", "unload": ["0011"], "po": "0"}])
+        mdl.patterns[0]["unload_end"] = ["1000"]  # as if zeros loaded next: a TAP run ending at pattern 0
+        st = jtag.scan_streams(mdl, self.CELLS, [])
+        self.assertEqual(st, {"length": 4, "tdi": ["0110", "1101", "0000"], "tdo": ["XXXX", "1001", "0011"],
+                              "tdo_end": ["XXXX", "1000", "0011"]})
+        mdl.patterns[1]["pi"] = "11"  # the load does not set d[1]: refused
+        with self.assertRaises(ValueError):
+            jtag.scan_streams(mdl, self.CELLS, [])
 
     def test_svf(self):
         from sipath_sift import jtag
@@ -1197,6 +1224,60 @@ class Transition(unittest.TestCase):
             self.assertEqual({o: r for o, r in zip(c.outputs, resp) if r != "X"},
                              {o: str(x) for o, x in want.items()})
             self.assertEqual([r for o, r in zip(c.outputs, resp) if o.startswith("sift_po_")], ["X", "X"])
+
+    def test_through_the_codec(self):  # f1 and f2 as two chains of one cell on one scan pin
+        from sipath_sift import compress
+        L = lib()
+        g = Graph(parse_verilog(SCANNED, "top"), L)
+        full, cmap = cut.build(g, ["f1", "f2"], self.HELD, [])
+        cf = faults.Circuit(full, L)
+        chains = [{"si": f"sift_cmp_si_{k}", "so": f"sift_cmp_so_{k}", "cells": [f], "length": 1,
+                   "inverted": [0] if k else []} for k, f in enumerate(["f1", "f2"])]
+        plan = compress.lfsr_plan(8, 1, 2)
+        for lfsr in (None, {"plan": plan, "taps": plan["taps"], "warmup": 2}):
+            text, _ = compress.view(full, chains, cmap.ff, [0, 0], 1, lfsr=lfsr)
+            c = faults.Circuit(text, L)
+            fr, ff = faults_tdf.Frames(c), faults_tdf.Frames(cf)
+            self.assertTrue(fr.compressed)
+            self.assertEqual(len(fr.next_of), 2)
+            pats = Faults.exhaustive(c.inputs)
+            W = len(pats)
+            g1, g2 = fr.simulate(faults._bits(c.inputs, pats), W)
+            # the reference: the view without the codec from the decompressed state, frame 2 through the compactor
+            ref = {p: g1[c.nets[p]] for p in cf.inputs}
+            h1, h2 = ff.simulate(ref, W)
+            co = h2[cf.nets["sift_ppo_0"]] ^ h2[cf.nets["sift_ppo_1"]]  # chain 1 inverts into its cell and out
+            self.assertEqual(g2[c.nets["sift_co_0_0"]], co)
+            resp = faults_tdf.responses(fr, c.inputs, c.outputs, pats)
+            self.assertEqual({o for o, r in zip(c.outputs, resp[0]) if r != "X"}, {"sift_co_0_0"})
+            where, wf = c.where(), cf.where()
+            for f in c.sites():
+                got = faults_tdf.detect(fr, g1, g2, W, where, f)
+                self.assertEqual(got & ~faults_tdf.detect(ff, h1, h2, W, wf, f), 0, f)  # never more than without
+                text_m, _ = faults_tdf.miter_blif(fr, where, f)
+                self.assertEqual(self.brute([(0, text_m)])[0][0] == "sat", bool(got), f)
+            res = faults_tdf.generate(c, c.inputs, c.outputs, self.HELD, "scan_en", solve=self.brute,
+                                      roles=faults.net_roles(g, ["f1", "f2"], self.HELD, ["clk"]), random_batches=0)
+            before = {(f["site"], f["pin"], f["kind"]): f["class"] for f in res["list"]}
+            faults_tdf.codec_second_opinion(cf, res, self.brute)
+            faults_tdf.recount(res)
+            full_res = faults_tdf.generate(cf, cf.inputs, cf.outputs, self.HELD, "scan_en", solve=self.brute,
+                                           roles=faults.net_roles(g, ["f1", "f2"], self.HELD, ["clk"]),
+                                           random_batches=0)
+            alone = {(f["site"], f["pin"], f["kind"]): f["class"] for f in full_res["list"]}
+            for f in res["list"]:
+                key = (f["site"], f["pin"], f["kind"])
+                if before[key] == "untestable":  # untestable through the codec: lost to it iff testable without
+                    self.assertEqual(f["class"], "untestable" if alone[key] == "untestable" else "undetected", key)
+            self.assertEqual(sum(res["classes"].values()), len(res["list"]))
+        # the second opinion itself: g1's output switches between the pulses (testable without the codec); a
+        # primary input does not (untestable either way)
+        res = {"list": [{"site": "g1", "pin": p, "kind": "slow-to-rise", "class": "untestable", "why": ""}
+                        for p in ("X", "A")]}
+        self.assertEqual(faults_tdf.codec_second_opinion(cf, res, self.brute), 1)
+        faults_tdf.recount(res)
+        self.assertEqual([f["class"] for f in res["list"]], ["undetected", "untestable"])
+        self.assertEqual(res["test_coverage_pct"], 0.0)
 
     def test_two_phase_refused(self):
         text = SCANNED.replace("SDFR f2 (.CLK(clk),", "INV ic (.A(clk), .Y(clkn));\n  SDFR f2 (.CLK(clkn),")
@@ -1709,6 +1790,35 @@ class Compression(unittest.TestCase):
                     s[:] = [g[cf.nets[f"sift_ppo_{k_of[f]}"]] & 1 for f in ch["cells"]]
         return text
 
+    def test_inputs_tied_to_scan_in_bits(self):  # through the TAP: the boundary cells hold the load's last bits
+        import random
+        from sipath_sift import compress
+        plan = compress.lfsr_plan(8, 1, 4)
+        lf = {"plan": plan, "taps": plan["taps"], "warmup": 3}
+        S = 6
+        text, meta = compress.view(self.cut(), self.CHAINS, self.FF, [0, 0, 0, 0], 1, lfsr=lf,
+                                   pi_from={0: (0, S - 1)}, fixed={(0, S - 2): 1})
+        c = faults.Circuit(text, None)
+        self.assertNotIn("sift_pi_0", c.inputs)
+        self.assertNotIn("sift_ci_0_4", c.inputs)
+        self.assertEqual(len(c.inputs), S - 1)
+        free, ref = compress.view(self.cut(), self.CHAINS, self.FF, [0, 0, 0, 0], 1, lfsr=lf)[0], None
+        cf = faults.Circuit(free, None)
+        rnd = random.Random(3)
+        pats = ["".join(rnd.choice("01") for _ in c.inputs) for _ in range(8)]
+        g = c.simulate(faults._bits(c.inputs, pats), len(pats))
+        resps = ["".join(str(g[c.nets[o]] >> j & 1) for o in c.outputs) for j in range(len(pats))]
+        st = compress.streams(self.CHAINS, [0, 0, 0, 0], 1, c.inputs, c.outputs, pats, resps, lfsr=lf,
+                              fixed={(0, S - 2): 1})
+        self.assertEqual(st[-1]["unload"], st[-1]["unload_end"])  # the last pattern: zeros load next anyway
+        for j, x in enumerate(st):  # the same load on the view without the ties gives the same responses
+            ld = x["load"][0]
+            self.assertEqual(ld[S - 2], "1")
+            bits = {f"sift_ci_0_{t}": int(ld[t]) for t in range(S)}
+            bits["sift_pi_0"] = int(ld[S - 1])
+            h = cf.simulate(bits, 1)
+            self.assertEqual("".join(str(h[cf.nets[o]] & 1) for o in cf.outputs), resps[j])
+
     def test_faults_seen_through_the_compactor(self):
         from sipath_sift import compress
         text, _ = compress.view(self.cut(), self.CHAINS, self.FF, self.PINS, 2)
@@ -1782,11 +1892,16 @@ endmodule
         d = types.SimpleNamespace(extensions={"sift": {"chains": {"max": 2}, "compression": {"chains": 20}}})
         self.assertEqual(config.settings(d)["compression"]["chains"], 20)
         for bad in ({"compression": {"chains": 2}, "chains": {"max": 2}},
-                    {"compression": {"chains": 8}, "access": "jtag", "boundary_scan": {"enable": True}},
-                    {"compression": {"chains": 8}, "atpg": {"transition": True}},
-                    {"compression": {"chains": 8}, "at_speed": {"mode": "occ"}}):
+                    {"compression": {"chains": 8}, "chains": {"max": 2}, "access": "jtag",
+                     "boundary_scan": {"enable": True}},  # through the TAP: one scan pin pair (TDI, TDO)
+                    {"compression": {"chains": 8, "x_mask": True}, "access": "jtag", "boundary_scan": {"enable": True}},
+                    {"compression": {"chains": 8, "decompressor": "broadcast"}, "access": "both",
+                     "boundary_scan": {"enable": True}}):
             with self.assertRaises(ValueError):
                 config.settings(types.SimpleNamespace(extensions={"sift": bad}))
+        for good in ({"compression": {"chains": 8}, "access": "jtag", "boundary_scan": {"enable": True}},
+                     {"compression": {"chains": 8}, "atpg": {"transition": True}, "at_speed": {"mode": "occ"}}):
+            config.settings(types.SimpleNamespace(extensions={"sift": good}))
 
     def test_model_and_writers(self):
         from sipath_sift import compress

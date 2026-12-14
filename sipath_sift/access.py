@@ -55,7 +55,11 @@ def port_nets(db_: dict, codec: bool = True) -> tuple[list[str], list[str], dict
     hook = (db_.get("stitch") or {}).get("jtag_scan") or {}
     nets = hook.get("nets") or {}
     pins = {**(pt.get("pins") or {}), **(hook.get("pins") or {})}
-    return ins, so, {p: n for p, n in nets.items() if n != p}, pins
+    outs = list(so)
+    if cmp_:  # and the internal chains' ends behind the codec
+        ins, outs = ins + list(cmp_["si"]), outs + list(cmp_["so"])
+        pins.update(cmp_["pins"])
+    return ins, outs, {p: n for p, n in nets.items() if n != p}, pins
 
 
 def sinks(g, net: str) -> list[list[str]]:

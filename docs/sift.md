@@ -279,9 +279,44 @@ every flop is scanned or held in clear or preset, and macro outputs are blocked.
 So every mask bit SiFT writes is 0. Turn it on to keep a chain's unknowns out of
 the compactor on silicon, or to tell which chain is failing during diagnosis.
 
-**Not yet** with `access: jtag` or `both`, `at_speed.mode: occ`,
-`atpg.transition`, or `chains.test_time_ms`; `sift_prep` refuses these
-combinations.
+### With SiFT's other features
+
+- **Transition faults** (`atpg.transition`). The launch-on-capture patterns go
+  through the codec as well: the first capture cycle starts from what the
+  decompressor loads, the second one's state is seen through the compactor.
+  The SAT pass that makes a pattern for each fault the random ones miss acts as
+  the top-up. A fault proven untestable through the codec is proven again
+  without it, as for stuck-at; the report's transition line counts those as
+  lost to compression. With `x_mask` the mask shift register holds while scan
+  enable is low (one mux per chain, `sift_cmp_mh_<c>`), so the second capture
+  pulse gives the hold register the same bits as the first.
+- **On-chip clock control** (`at_speed.mode: occ`). The LFSR and the mask
+  registers run on the clock control's output for the first domain
+  (`sift_occ_<clock>`), like the chains: they shift on the slow clock, and the
+  at-speed pulses clear the LFSR.
+- **Through JTAG** (`access: jtag` or `both`). Needs `chains.max: 1` (TDI and
+  TDO are one scan pin pair), the LFSR, and no `x_mask` (the TAP does not drive
+  the mask pin). Under SCAN, TDI feeds the decompressor and the boundary
+  register side by side, and the compactor feeds TDO. Side by side, not one after
+  the other: the LFSR would otherwise take in the boundary register's old bits.
+  A load is then at least as long as the boundary register (the warm-up grows
+  to make it so), and after it the boundary cell `k` places from TDI holds the
+  load's bit `S - 1 - k`. So ATPG sees each primary input as that scan-in bit,
+  and a held input's bit as a constant. The output cells are not on the way to
+  TDO. With `access: jtag`, ATPG therefore treats the outputs as unobserved.
+  With `both`, the direct patterns compare the outputs and the SVF does not.
+  The codec's flops run on the clock the chains have under SCAN (the TAP's
+  clock mux, or the clock control's output). A buffer (`sift_cmp_bo_0`) drives
+  the scan-out after the XOR tree, since the TAP's return path is an internal
+  net that test-mode timing loads like a pin. The SVF and the TAP replay expect
+  each response as it shifts out while the next pattern loads: in a load,
+  chains shorter than the longest already show the next pattern's bits. The
+  last SDR of a replay batch loads zeros, and its expected response is
+  computed for that.
+- **A test-time target** (`chains.test_time_ms`). `compression.chains` is then
+  the most internal chains. `sift_stitch` takes the fewest, more than
+  `chains.max`, whose estimated test time meets the target, with loads as long
+  as the longest chain plus the warm-up.
 
 ## Design rules and test-mode fixes
 
@@ -823,7 +858,8 @@ nets cut into ports), so the TAP's side is checked by that replay.
 | `with at_speed.mode occ the clock trees start at the clock control's outputs` | Add the listed `sift_occ_<clock>` nets to the design's `clock_nets`. |
 | `at_speed.mode: occ works with access: direct or jtag, not both, for now` | Use `access: jtag` (the TAP's SCAN_AS) or `direct`. |
 | `compression.chains: N internal chains behind M scan pin(s) ... is no compression` | Set `compression.chains` above `chains.max`. |
-| `extensions.sift.compression works with access: direct ...` | Compression needs direct scan pins, stuck-at patterns only, and no test-time target for now. |
+| `extensions.sift.compression with access: jtag needs ...` | Through the TAP, compression needs `chains.max: 1`, `decompressor: lfsr` and no `x_mask`. |
+| `scan compression through JTAG: N boundary cells but loads of S shifts` | A SiFT bug: `sift_stitch` lengthens the warm-up so a load covers the boundary register. Keep the run and report it. |
 | `compression.lfsr_bits: N stages for M scan pins` | The LFSR needs a stage per scan-in pin: more bits, or fewer pins. |
 | `compression.decompressor lfsr needs a clock port` | The LFSR runs on the scan clock: the design needs a clock in `constraints`, or use `decompressor: broadcast`. |
 | `compression.x_mask shifts one mask bit per chain with each load` | The mask register is as long as the chain count, so it must fit in one load: use fewer internal chains, or no `x_mask`. |
@@ -841,9 +877,10 @@ nets cut into ports), so the TAP's side is checked by that replay.
   by logic behind a test clock mux take the source clock's pulses, so their
   flops are tested at the source clock's period. No launch-on-shift, path-delay or
   small-delay patterns.
-- **Compression:** an LFSR (or broadcast) decompressor and an XOR compactor,
-  with `access: direct` and stuck-at patterns. The compactor is not X-tolerant
-  beyond the per-chain mask.
+- **Compression:** an LFSR (or broadcast) decompressor and an XOR compactor.
+  The compactor is not X-tolerant beyond the per-chain mask. Through the TAP:
+  one scan pin pair, the LFSR, no mask, and the primary inputs tied to the
+  load's last bits; outputs are not compared through the TAP.
 - **Fault classes:** "chain" is judged structurally (the net is on the shift
   path, or it drives clock or set/reset pins of chain flops); the chain test is
   not simulated fault by fault.
