@@ -203,8 +203,9 @@ def _occ_pulse(ctx, db_: dict, g: Graph, net: str, top: str, slow_ns: float) -> 
             "domains": [d["clock"] for d in rec["domains"]], "cells": rec.get("cells")}
 
 
-def checks(res: dict, rpath: str) -> dict:
-    """The replays as checks for sipath's verdict (``outputs["checks"]``): each test that ran, required."""
+def checks(res: dict, rpath: str, test_time: tuple[str, str] | None = None) -> dict:
+    """The replays as checks for sipath's verdict (``outputs["checks"]``): each test that ran, required; and
+    ``test_time`` (``report.test_time``): the test-time target, required when set, else skipped."""
     def chk(ok: bool, detail: str, *evidence) -> dict:
         return {"status": "passed" if ok else "failed", "required": True, "detail": detail,
                 "evidence": [rpath, *[e for e in evidence if e]]}
@@ -241,6 +242,12 @@ def checks(res: dict, rpath: str) -> dict:
             out["sift_tdf_replay"] = {"status": "skipped", "required": False, "detail": "no transition patterns"}
         else:
             out["sift_tdf_replay"] = chk(*scan(tr), tr.get("stil"))
+    if test_time is None:
+        out["sift_test_time"] = {"status": "skipped", "required": False, "detail": "no chains.test_time_ms"}
+    elif test_time[0] == "omitted":  # its replay through the TAP failed to run, and fails its own check
+        out["sift_test_time"] = {"status": "skipped", "required": False, "detail": test_time[1]}
+    else:
+        out["sift_test_time"] = chk(test_time[0] == "passed", test_time[1])
     return out
 
 
@@ -336,7 +343,7 @@ def _report(ctx, db_: dict, res: dict, mdl, files: dict) -> dict:
     tap = access.virtual(db_) and js.get("time_ms") is not None  # access: jtag: the test goes through the TAP
     ctx.metrics.update(sift_dft_pass=v["verdict"] == "passed", sift_test_cycles=js["cycles"] if tap else vol["cycles"],
                        sift_test_time_ms=js["time_ms"] if tap else vol["time_ms"], sift_data_bits=vol["data_bits"])
-    return {"md": mpath, "html": hpath, "line": ln, "verdict": v}
+    return {"md": mpath, "html": hpath, "line": ln, "verdict": v, "test_time": report.test_time(db_, res, vol)}
 
 
 @registry.step("sift_replay", tool=True, score="sift_done", requires={"test_patterns"}, params=[
@@ -468,6 +475,6 @@ def sift_replay(ctx):
                        reports={"sift": rep["md"], "sift_html": rep["html"]})
     # sipath's verdict: a required check that failed fails the run and its exit status (sipath #219); the step
     # itself succeeds, so the patterns, the replay and the report are all there to look at
-    ctx.outputs["checks"] = checks(res, rpath)
+    ctx.outputs["checks"] = checks(res, rpath, rep["test_time"])
     if failed:
         logging.getLogger("sipath").warning("sift_replay: %d pattern replay(s) failed (%s); e.g. %s", failed, rpath, fails[:3])

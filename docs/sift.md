@@ -145,7 +145,8 @@ extensions:
 netlist with every flop scanned and compacting the result as `sift_atpg` will.
 `sift_stitch` adds 10 % to the estimate and
 takes the fewest chains, up to `max`, that meet the target. The report compares
-the final test time with the target.
+the final test time with the target, and so does the required check
+`sift_test_time`: a run that misses it fails its verdict and exit status.
 
 With `access: jtag` the test is the SVF, so the target is judged on the time
 through the TAP at `tap.tck_period`: per pattern one SDR, the walk from
@@ -604,6 +605,7 @@ they set the exit status:
 | `sift_jtag_selftest` | `sift_replay`, with a TAP | yes |
 | `sift_jtag_scan`, `sift_jtag_scan_as` | `sift_replay`, with `access: jtag` | yes |
 | `sift_occ_pulse` | `sift_replay`, with `at_speed.mode: occ` | yes |
+| `sift_test_time` | `sift_replay` | when `chains.test_time_ms` is set: the scan ports' time, or with `access: jtag` the SVF's at TCK |
 
 A coverage below the minimum or a replay that fails no longer stops the run:
 the step finishes, its patterns, replay and report are all written, and the
