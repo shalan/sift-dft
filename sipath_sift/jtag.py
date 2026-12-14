@@ -588,6 +588,13 @@ def _hex(bits: str, care: bool = False) -> str:
     return f"{v:0{max(1, -(-len(bits) // 4))}x}"
 
 
+def tap_cycles(patterns: int, length: int, idle: int = 0) -> int:
+    """TCK cycles to apply ``patterns`` through a ``length``-bit data register as the SVF does: per SDR (one per
+    pattern, and one to unload the last) the walk from Run-Test/Idle to Shift-DR and back, ``length`` shifts and
+    ``idle`` cycles in Run-Test/Idle; and the reset and instruction load before them."""
+    return (patterns + 1) * (length + 5 + idle) + 20
+
+
 def svf(top: str, streams: dict, tck_period_ns: float = 100.0, title: str = "", ir: str = SCAN_IR,
         idle: int = 0, clocks: dict | None = None, min_idle_ns: float | None = None) -> str:
     """Serial Vector Format: reset the TAP (TRST and five TMS), load SCAN (or ``ir``), then one SDR per pattern (the

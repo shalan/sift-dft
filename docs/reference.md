@@ -35,7 +35,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `max_length` | int | – | longest chain (OpenROAD set_dft_config -max_length) |
 | `clock_mixing` | str | no_mix | no_mix: one clock and edge per chain; clock_mix: mixed (one of: no_mix, clock_mix) |
 | `rebalance` | bool | true | scan_opt -rebalance_chains (default true) |
-| `test_time_ms` | float | – | test-time target: sift_stitch makes the fewest chains (up to max) whose estimated test time at extensions.sift.replay.period meets it (patterns estimated by sift_prep, plus 10 %) |
+| `test_time_ms` | float | – | test-time target: sift_stitch makes the fewest chains (up to max) whose estimated test time at extensions.sift.replay.period meets it (patterns estimated by sift_prep, plus 10 %); with access: jtag the time through the TAP at tap.tck_period, which the chain count changes only with scan compression |
 
 ### extensions.sift.pins
 

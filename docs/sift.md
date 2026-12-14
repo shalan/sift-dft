@@ -147,6 +147,14 @@ netlist with every flop scanned and compacting the result as `sift_atpg` will.
 takes the fewest chains, up to `max`, that meet the target. The report compares
 the final test time with the target.
 
+With `access: jtag` the test is the SVF, so the target is judged on the time
+through the TAP at `tap.tck_period`: per pattern one SDR, the walk from
+Run-Test/Idle to Shift-DR and back, and the SCAN data register, which is the
+boundary register then every chain in turn. That length does not depend on the
+chain count, so `sift_stitch` takes the fewest chains (one, unless clock domains
+need more) and the report says whether the target is met. Only scan compression
+shortens it. With `access: both` the target is judged on the scan ports.
+
 **Or compare variants.** Run `sift_stitch` as variants and let a score choose:
 
 ```yaml
@@ -316,7 +324,8 @@ the compactor on silicon, or to tell which chain is failing during diagnosis.
 - **A test-time target** (`chains.test_time_ms`). `compression.chains` is then
   the most internal chains. `sift_stitch` takes the fewest, more than
   `chains.max`, whose estimated test time meets the target, with loads as long
-  as the longest chain plus the warm-up.
+  as the longest chain plus the warm-up. Through the TAP (`access: jtag`) the
+  time is the SVF's at TCK, each load at least the boundary register long.
 
 ## Design rules and test-mode fixes
 
@@ -892,9 +901,6 @@ nets cut into ports), so the TAP's side is checked by that replay.
   the SCAN clock muxes' outputs.
 - **JTAG-only timing:** with `access: jtag`, the chains' timing is checked
   through the access view's ports, not from TCK.
-- **Test-time target with JTAG:** `chains.test_time_ms` judges the time through
-  scan ports, also with `access: jtag`, where the patterns go through the TAP at
-  TCK (the report gives the SVF's time). Leave the target out there.
 - **Verilator replay:** it models macros by their pins and refuses macros with
   bus pins and three-state cells; Icarus then replays everything, more slowly.
 - **Tested on:** sky130 only (`sky130_fd_sc_hd`), on the designs below. Other
