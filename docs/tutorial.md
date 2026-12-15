@@ -202,7 +202,9 @@ extensions:
   may stitch;
 - `test_time_ms: 0.05` asks for a test of at most 50 µs. `sift_prep` estimates
   the pattern count by running ATPG on the prepared netlist, and `sift_stitch`
-  takes the fewest chains whose test time, with 10 % headroom, meets the target;
+  takes the fewest chains whose test time, with 10 % headroom, meets the target.
+  A run whose final test time misses it fails, like a coverage below the
+  minimum;
 - `atpg.min_coverage: 95` makes the test coverage a required check. A run below
   it still writes its patterns and report, but its verdict fails and sipath
   exits with an error.

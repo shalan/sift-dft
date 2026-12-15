@@ -118,6 +118,33 @@ def _check(signoff: dict | None, name: str) -> tuple[str, str, dict]:
     return "passed", "", r
 
 
+def test_time(db_: dict, replay: dict | None, vol: dict | None) -> tuple[str, str] | None:
+    """The test-time target judged: (passed | failed | omitted, detail), or None without a target. With
+    ``access: jtag`` (``stitch.target.through == "tap"``) the time is the SVF's at TCK, else the scan ports'."""
+    tgt = (db_.get("stitch") or {}).get("target")
+    if not tgt:
+        return None
+    why = ("" if tgt["met"] else "; no chain count up to "
+           f"{'compression.chains' if tgt.get('compression') else 'chains.max'} met it")
+    if tgt.get("through") == "tap":  # access: jtag: the test is the SVF, through the TAP at TCK
+        js = (replay or {}).get("jtag_scan") or {}
+        if js.get("cycles") is None or not js.get("tck_ns"):
+            return "omitted", "the patterns through JTAG were not timed"
+        ok = js["cycles"] * js["tck_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
+        return ("passed" if ok else "failed",
+                f"{js['time_ms']} ms through the TAP at a {js['tck_ns']:g} ns TCK ({js['of']} patterns, "
+                f"{js['length']}-bit data register; target {tgt['target_ms']:g} ms; "
+                f"{tgt['chains']} chain(s) chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
+                f"{tgt['estimate_ms']} ms" + why + ")")
+    if not vol:
+        return None
+    ok = vol["cycles"] * vol["period_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
+    return ("passed" if ok else "failed",
+            f"{vol['time_ms']} ms with {vol['chains']} chain(s) of up to {vol['shift_length']} "
+            f"(target {tgt['target_ms']:g} ms; chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
+            f"{tgt['estimate_ms']} ms" + why + ")")
+
+
 def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, atpg_log: str = "",
             vol: dict | None = None, min_transition=None) -> dict:
     items, notes = [], []
@@ -299,27 +326,9 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                               f"through the TAP's SCAN_AS instruction, {fc} running free, {jt_['idle']} Run-Test/Idle "
                               f"cycles after each load; on the final netlist with the PDK's models; the SVF takes "
                               f"{jt_['time_ms']} ms" + (f"; first: {jt_['fails'][0]}" if jt_["fails"] else "")))
-    # test-time target
-    tgt = (db_.get("stitch") or {}).get("target")
-    why = ("" if tgt and tgt["met"] else "; no chain count up to "
-           f"{'compression.chains' if (tgt or {}).get('compression') else 'chains.max'} met it")
-    if tgt and tgt.get("through") == "tap":  # access: jtag: the test is the SVF, through the TAP at TCK
-        js = (replay or {}).get("jtag_scan") or {}
-        if js.get("cycles") is None or not js.get("tck_ns"):
-            items.append(("test time", "omitted", "the patterns through JTAG were not timed"))
-        else:
-            ok = js["cycles"] * js["tck_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
-            items.append(("test time", "passed" if ok else "failed",
-                          f"{js['time_ms']} ms through the TAP at a {js['tck_ns']:g} ns TCK ({js['of']} patterns, "
-                          f"{js['length']}-bit data register; target {tgt['target_ms']:g} ms; "
-                          f"{tgt['chains']} chain(s) chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
-                          f"{tgt['estimate_ms']} ms" + why + ")"))
-    elif tgt and vol:
-        ok = vol["cycles"] * vol["period_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
-        items.append(("test time", "passed" if ok else "failed",
-                      f"{vol['time_ms']} ms with {vol['chains']} chain(s) of up to {vol['shift_length']} "
-                      f"(target {tgt['target_ms']:g} ms; chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
-                      f"{tgt['estimate_ms']} ms" + why + ")"))
+    tt = test_time(db_, replay, vol)
+    if tt:
+        items.append(("test time", *tt))
     # replay
     if not replay:
         items.append(("pattern replay", "omitted", "no replay in the run"))

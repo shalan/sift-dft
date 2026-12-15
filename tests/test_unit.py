@@ -670,6 +670,8 @@ class Report(unittest.TestCase):
         v = report.verdict(db2, self.SIGNOFF, self.REPLAY, 95, "", vol)
         self.assertEqual([s for n, s, _ in v["items"] if n == "test time"], ["failed"])
         self.assertEqual(v["verdict"], "failed")
+        self.assertEqual(report.test_time(db2, self.REPLAY, vol)[0], "failed")  # what sift_test_time reports
+        self.assertIsNone(report.test_time(self.DB, self.REPLAY, vol))
         # access: jtag: judged on the SVF's time through the TAP, not on the scan ports' (which would pass)
         db3 = {**self.DB, "stitch": {"target": {"target_ms": 0.05, "estimate_ms": 0.04, "patterns": 3, "met": True,
                                                 "chains": 1, "through": "tap", "tck_ns": 100.0}}}
@@ -2015,6 +2017,12 @@ class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks
         self.assertEqual(c["sift_jtag_selftest"]["evidence"], ["r.json", "tb.v"])
         self.assertEqual(c["sift_occ_pulse"]["status"], "failed")
         self.assertEqual((c["sift_tdf_replay"]["status"], c["sift_tdf_replay"]["required"]), ("skipped", False))
+        self.assertEqual((c["sift_test_time"]["status"], c["sift_test_time"]["required"]), ("skipped", False))
+        t = replay.checks(res, "r.json", ("failed", "0.197 ms through the TAP"))["sift_test_time"]
+        self.assertEqual((t["status"], t["required"], t["detail"]), ("failed", True, "0.197 ms through the TAP"))
+        self.assertEqual(replay.checks(res, "r.json", ("passed", "x"))["sift_test_time"]["status"], "passed")
+        t = replay.checks(res, "r.json", ("omitted", "not timed"))["sift_test_time"]
+        self.assertEqual((t["status"], t["required"]), ("skipped", False))
         self.assertNotIn("sift_jtag_scan", c)
         res["jtag_scan"] = {"replayed": 8, "failed": 0, "of": 32, "instruction": "SCAN"}
         self.assertEqual(replay.checks(res, "r.json")["sift_jtag_scan"]["detail"],
