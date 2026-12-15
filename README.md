@@ -11,6 +11,9 @@ sipath does not depend on it. It brings its own tools image.
 
 - **[Tutorial](docs/tutorial.md)**: step by step from one scan chain to
   at-speed test through JTAG and scan compression, on sipath's gcd8.
+- **[Walk-through](docs/walkthrough.html)**: an illustrated page to open in a
+  browser. Step a pattern through a scan chain and the TAP, then follow an
+  OpenFrame chip and picorv32 through the choices a tape-out needs.
 - **[User guide](docs/sift.md)**: setup, configuration, JTAG and OpenFrame,
   outputs, troubleshooting and limits.
 - **[Reference](docs/reference.md)**: every `extensions.sift` key, step

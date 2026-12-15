@@ -15,7 +15,9 @@ each part of SiFT adds and where to look at the result.
 | [5](#step-5-everything-through-jtag) | boundary scan and a TAP, and no test pins | the same tests through five JTAG pins, as SVF |
 | [6](#step-6-scan-compression) | scan compression | the stuck-at test with fewer bits on one scan pin |
 
-Each run of gcd8 takes two to five minutes. The [user guide](sift.md) explains
+Each run of gcd8 takes two to five minutes. For the picture of how a scan
+test works and how a real chip is set up for tape-out, open the illustrated
+[walk-through](walkthrough.html) in a browser. The [user guide](sift.md) explains
 every feature in full and the [reference](reference.md) lists every key.
 
 ## Before you start

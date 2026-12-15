@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SiFT tape-out walk-through</title>
+<meta name="claude:search" content="An illustrated walk-through of design for test with SiFT, from a scan chain to the files a tester needs. You step a test pattern through a scan chain, inject a fault, walk the JTAG TAP's states, and read the decisions for an OpenFrame chip and a picorv32 block with real run numbers. Diagrams show the pads, boundary scan, scan compression and on-chip clock control.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e8f3ec);--mute:light-dark(#4f5560,#9fb3a8);--g:#00a862;--gink:light-dark(#00703f,#3fd08f);--mist:light-dark(#eafaf2,#0d2318);--line:light-dark(#d9e2dc,#21382b);--bad:light-dark(#d1243b,#ff6b7d);--card:light-dark(#f6f8f7,#0b1d14)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",system-ui,sans-serif;font-weight:700;line-height:1.08;margin:0 0 .5em}
+h1{font-size:clamp(32px,5vw,52px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:21px;margin-top:1.4em}
+p,li{max-width:70ch}a{color:var(--gink)}
+code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em}
+code{overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;line-height:1.45}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--g);color:#04170d}
+.hero h1{color:#04170d}.hero p{color:#06301b}
+.hero .lead{font-size:18px;max-width:62ch}
+.mist{background:var(--mist)}
+.scroll{overflow-x:auto;display:flex;gap:18px;white-space:nowrap;padding-block:12px;border-bottom:1px solid var(--line)}
+.scroll a{flex:none;text-decoration:none;font-weight:600}
+.two{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(18px,3vw,40px);align-items:start}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+figure{margin:0}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px;max-width:70ch}
+svg{max-width:100%;height:auto;display:block}
+.panel{background:#fff;color:#0b0b10;border-radius:12px;padding:clamp(10px,2vw,18px);box-shadow:0 1px 0 rgba(0,0,0,.08)}
+:root[data-theme=dark] .panel{background:#0b1d14;color:#e8f3ec}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .panel{background:#0b1d14;color:#e8f3ec}}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+button,select{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1.5px solid currentColor;background:transparent;color:inherit;cursor:pointer}
+button.pri{background:#04170d;color:#fff;border-color:#04170d}
+:root[data-theme=dark] button.pri{background:#e8f3ec;color:#04170d;border-color:#e8f3ec}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #04170d;outline-offset:2px}
+label.chk{display:inline-flex;gap:8px;align-items:center;min-height:44px;font-weight:600}
+input[type=checkbox]{width:20px;height:20px}
+.say{margin-top:10px;font-size:15px;min-height:3.2em}
+.stat{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0;border-top:2px solid var(--ink)}
+.stat div{padding:14px 14px 14px 0;border-bottom:1px solid var(--line)}
+.stat b{display:block;font:700 clamp(26px,3vw,36px)/1.05 "Space Grotesk",sans-serif}
+.stat span{color:var(--mute);font-size:14px}
+.stat .hit b{color:var(--gink)}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+.tbl{overflow-x:auto}
+#vtab td:first-child code{white-space:nowrap}
+.steps{list-style:none;padding:0;margin:0;display:grid;gap:0}
+.steps li{display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;padding:10px 0;border-bottom:1px solid var(--line);max-width:none}
+.steps li b{font-family:"JetBrains Mono",monospace;font-size:14px}
+.steps li.s b{color:var(--gink)}
+@media(max-width:560px){.steps li{grid-template-columns:minmax(0,1fr);gap:2px}}
+.bars{display:grid;gap:10px;margin-top:8px}
+.bar{display:grid;grid-template-columns:170px minmax(0,1fr) 84px;gap:10px;align-items:center;font-size:14px}
+.bar i{display:block;height:22px;background:var(--line);border-radius:3px}
+.bar i.on{background:var(--g)}
+.bar em{font-style:normal;font-weight:600;text-align:right}
+@media(max-width:560px){.bar{grid-template-columns:110px minmax(0,1fr) 70px}}
+.note{color:var(--mute);font-size:14px}
+.ok{color:var(--gink);font-weight:600}.no{color:var(--bad);font-weight:600}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band hero">
+<div class="wrap two">
+<div>
+<h1>From RTL to the tester with SiFT</h1>
+<p class="lead">A scan test loads a pattern into the chip's flip-flops, lets the logic answer with one clock pulse, and shifts the answer out to compare it. Step through one pattern here, break a gate, and watch the tester catch it. Then follow two real designs through the decisions a tape-out needs: a small chip in the OpenFrame harness, tested through five JTAG pads, and picorv32 as a block with scan compression and at-speed test.</p>
+<p>Every number on this page comes from a sipath run with SiFT on sky130 hd.</p>
+</div>
+<div class="panel">
+<figure>
+<svg id="sc" viewBox="0 0 580 330" role="img" aria-label="A scan chain of six flip-flops between scan-in and scan-out, with the logic they test below them"></svg>
+<figcaption id="scap">Six flip-flops form one scan chain. Below them, the logic under test feeds each flip-flop's functional input.</figcaption>
+</figure>
+<div class="ctl">
+<button class="pri" id="bstep">Step</button>
+<button id="bplay">Play</button>
+<button id="breset">Reset</button>
+<select id="smode" aria-label="Test"><option value="sa">Stuck-at test</option><option value="tdf">At-speed (transition) test</option></select>
+<label class="chk"><input type="checkbox" id="cfault"> Break a gate</label>
+</div>
+<p class="say" id="say" aria-live="polite"></p>
+</div>
+</div>
+</section>
+
+<nav class="band" style="padding-block:0">
+<div class="wrap scroll">
+<a href="#flow">The flow</a><a href="#chip">An OpenFrame chip</a><a href="#tap">Through the TAP</a><a href="#block">picorv32 as a block</a><a href="#codec">Compression</a><a href="#occ">At-speed clocks</a><a href="#verdict">The verdict</a><a href="#handoff">To the tester</a>
+</div>
+</nav>
+
+<section class="band" id="flow">
+<div class="wrap two">
+<div>
+<h2>SiFT adds five steps to sipath's flow</h2>
+<p>SiFT is a sipath plugin. Its steps sit between sipath's own, so each one works on the netlist at the point where its job is easiest: test logic before placement, chains after it, patterns on the signed-off netlist.</p>
+<p>Turn it on with two lines, and the rest are choices:</p>
+<pre>plugins: [sipath_sift]
+extensions:
+  sift:
+    chains: {max: 1}</pre>
+</div>
+<ol class="steps" aria-label="The flow with SiFT's steps">
+<li><b>synth</b><span>Yosys synthesis.</span></li>
+<li class="s"><b>sift_prep</b><span>Design rules and fixes; boundary scan, the TAP and clock control; an estimate of the pattern count.</span></li>
+<li><b>floorplan</b><span>The die and the pins.</span></li>
+<li class="s"><b>sift_scan</b><span>Every flip-flop becomes a scan flip-flop, with a mux in front of its D.</span></li>
+<li><b>physical, place</b><span>Placement.</span></li>
+<li class="s"><b>sift_stitch</b><span>Chooses the chain count, orders the chains by placement and connects them; adds the codec for compression.</span></li>
+<li><b>cts … signoff</b><span>Clock trees, routing, extraction, signoff; SiFT's signoff checks prove the chains and the test logic on the final netlist.</span></li>
+<li class="s"><b>sift_atpg</b><span>Patterns for stuck-at and transition faults, compacted and graded.</span></li>
+<li class="s"><b>sift_replay</b><span>Every pattern replayed on the routed netlist; STIL, SVF and a report.</span></li>
+</ol>
+</div>
+</section>
+
+<section class="band mist" id="chip">
+<div class="wrap">
+<h2>An OpenFrame chip has no pins to spare</h2>
+<div class="two">
+<div>
+<p>The OpenFrame harness gives the design a strip on the east edge with 15 pads. The walk-through's core, <code>crc_core</code>, is a serial CRC-16 checker with a frame counter and a PWM output: 53 flip-flops, one clock, four inputs, four outputs. With the clock and the five JTAG pads that leaves no room for scan pins, so the design asks for JTAG-only access:</p>
+<pre>python3 -m sipath new crc_chip --template openframe_sift \
+  --set core=crc_core --set chains=2 --set idcode=0x1234567f</pre>
+<p>The template writes the wrapper, the SDC and this design file. Two keys were added for at-speed test:</p>
+<pre>clock_nets: ["sift_occ_gpio_in_0_", "gpio_in[9]"]
+extensions:
+  sift:
+    access: jtag
+    chains: {max: 2}
+    atpg: {min_coverage: 95, transition: true}
+    at_speed: {mode: occ}
+    boundary_scan: {enable: true, include: [...]}
+    tap: {idcode: "0x1234567f", tck_period: 100.0}</pre>
+</div>
+<figure>
+<svg viewBox="0 0 420 520" role="img" aria-label="The east-edge pads: clock, four inputs and four outputs through boundary cells, and the five JTAG pads into the TAP">
+<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Inter,sans-serif" font-size="12" fill="currentColor">
+<rect x="20" y="20" width="250" height="480" rx="8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="34" y="42" font-weight="600">core strip, 220 µm</text>
+<rect x="110" y="140" width="120" height="200" rx="6" fill="var(--g)" opacity=".18" stroke="var(--g)" stroke-width="1.5"/>
+<text x="170" y="236" text-anchor="middle" font-weight="600">crc_core</text>
+<text x="170" y="254" text-anchor="middle">scan chains</text>
+<rect x="110" y="380" width="120" height="70" rx="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="170" y="410" text-anchor="middle" font-weight="600">TAP</text>
+<text x="170" y="428" text-anchor="middle">IDCODE, SCAN, SCAN_AS</text>
+<rect x="110" y="80" width="120" height="40" rx="6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+<text x="170" y="104" text-anchor="middle">clock control</text>
+<g id="pads"></g>
+</g>
+</svg>
+<figcaption>Pad 0 is the clock, pads 1–8 carry the core's signals through boundary cells (the small squares), pads 9–13 are the TAP. The boundary cells and every chain form one register between TDI and TDO.</figcaption>
+</figure>
+</div>
+<h3>What SiFT put on the chip</h3>
+<div class="stat" id="chipstat"></div>
+</div>
+</section>
+
+<section class="band" id="tap">
+<div class="wrap two">
+<div>
+<h2>Every pattern is one walk around the TAP</h2>
+<p>The tester owns only TCK, TMS, TDI and TDO. TMS moves the TAP's state machine; in Shift-DR each TCK moves one bit from TDI through the selected register to TDO. SiFT's private instruction SCAN puts the boundary cells and the chains in that path; SCAN_AS does the same and makes the capture at speed.</p>
+<p>One pattern costs the register's length plus five TCK cycles: three to reach Shift-DR from Run-Test/Idle, two to leave. Capture happens on the way in, in Capture-DR, so the response of one pattern shifts out while the next shifts in. A test of P patterns through a register of T bits takes</p>
+<pre>(P + 1) · (T + 5 + idle) + 20  TCK cycles</pre>
+<p>where <code>idle</code> is the Run-Test/Idle cycles SCAN_AS needs for its two fast pulses, and 20 cycles reset the TAP and load the instruction. The chain count does not appear: through the TAP, more chains do not shorten the test. Only compression does, since it shortens T.</p>
+<p id="tapnum"></p>
+</div>
+<div class="panel">
+<figure>
+<svg id="tsvg" viewBox="0 0 520 470" role="img" aria-label="The sixteen states of the JTAG TAP controller, with the path of one scan pattern"></svg>
+<figcaption>The TAP controller. Step through loading SCAN into the instruction register and one pattern through the data register.</figcaption>
+</figure>
+<div class="ctl">
+<button class="pri" id="tnext">Next TCK</button>
+<button id="tplay">Play</button>
+<button id="treset">Reset</button>
+</div>
+<p class="say" id="tsay" aria-live="polite"></p>
+</div>
+</div>
+</section>
+
+<section class="band mist" id="block">
+<div class="wrap">
+<h2>picorv32: the shift sets the test time</h2>
+<div class="two">
+<div>
+<p>picorv32 has 1,596 scannable flip-flops. Every pattern shifts through the longest chain, so a single chain costs 1,596 clock cycles per pattern. More scan pins help, but each chain needs a pin pair. Compression puts many short chains behind a few pins:</p>
+<pre>clock_nets: [sift_occ_clk]
+extensions:
+  sift:
+    chains: {max: 2, test_time_ms: 4.0}
+    compression: {chains: 40}
+    atpg: {min_coverage: 99, transition: true,
+           transition_min_coverage: 99}
+    at_speed: {mode: occ}</pre>
+<p><code>sift_prep</code> estimated the pattern count, and <code>sift_stitch</code> took the fewest internal chains whose test time meets 4 ms. Its estimate, 1,190 patterns with a 10 % margin, gave 5.8 ms even at 40 chains, so it took the most it may, 40. Compaction then kept 562 patterns, and the real stuck-at test takes 2.76 ms. <code>sift_test_time</code> judges the real time, not the estimate, so the target is met.</p>
+</div>
+<div>
+<h3 style="margin-top:0">Stuck-at test time at 100 ns per shift</h3>
+<div class="bars" id="pbars"></div>
+<p class="note" id="pbarnote"></p>
+</div>
+</div>
+<h3>What the run measured</h3>
+<div class="stat" id="picostat"></div>
+</div>
+</section>
+
+<section class="band" id="codec">
+<div class="wrap two">
+<div>
+<h2>Compression: a few bits in, many chains loaded</h2>
+<p>The two scan-in pins feed a 24-bit LFSR. A phase shifter of XOR gates turns its stages into one bit per internal chain on every shift, so the chains load in parallel. ATPG solves for the pin bits: it sees the decompressor and the compactor as part of the logic, so its patterns are already the bits the pins carry.</p>
+<p>On the way out, a tree of XOR gates folds the chains back onto the two scan-out pins. A fault that flips one chain's bit flips the pin's bit, so it is still seen. Two faults cancelling in the same XOR is the price: those faults are counted as lost to compression.</p>
+<p>Each load also needs a few warm-up shifts to fill the LFSR before the chains' bits mean anything; SiFT adds them to the load.</p>
+</div>
+<figure>
+<svg viewBox="0 0 540 360" role="img" aria-label="Two scan-in pins into a 24-bit LFSR and phase shifter, forty internal chains, an XOR compactor and two scan-out pins">
+<defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<g font-family="Inter,sans-serif" font-size="12" fill="currentColor" stroke-width="1.5">
+<text x="10" y="134">scan_in_0</text><text x="10" y="234">scan_in_1</text>
+<line x1="72" y1="130" x2="98" y2="130" stroke="currentColor" marker-end="url(#ar2)"/>
+<line x1="72" y1="230" x2="98" y2="230" stroke="currentColor" marker-end="url(#ar2)"/>
+<rect x="100" y="60" width="66" height="240" rx="6" fill="var(--g)" opacity=".2" stroke="var(--g)"/>
+<text x="133" y="176" text-anchor="middle" font-weight="600">LFSR</text><text x="133" y="193" text-anchor="middle">24 bits</text>
+<rect x="176" y="60" width="50" height="240" rx="6" fill="none" stroke="currentColor"/>
+<text x="201" y="170" text-anchor="middle" transform="rotate(-90 201 180)">phase shifter (XOR)</text>
+<g id="chs"></g>
+<rect x="412" y="60" width="50" height="240" rx="6" fill="none" stroke="currentColor"/>
+<text x="437" y="170" text-anchor="middle" transform="rotate(-90 437 180)">XOR compactor</text>
+<line x1="462" y1="130" x2="488" y2="130" stroke="currentColor" marker-end="url(#ar2)"/>
+<line x1="462" y1="230" x2="488" y2="230" stroke="currentColor" marker-end="url(#ar2)"/>
+<text x="492" y="134">out_0</text><text x="492" y="234">out_1</text>
+<text x="319" y="330" text-anchor="middle">40 internal chains, about 40 flip-flops each</text>
+</g>
+</svg>
+<figcaption>The codec SiFT stitches around the chains. Bits enter on two pins and leave on two, but forty chains shift at once.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band mist" id="occ">
+<div class="wrap two">
+<div>
+<h2>At speed, the chip makes its own two pulses</h2>
+<p>A transition fault is a gate that switches too slowly. To catch one, the pattern must launch a change and capture its effect one functional clock period later: two pulses 24 ns apart on picorv32. Few testers can place two pulses that close on a pin, so SiFT puts a small clock-control block at each clock.</p>
+<p>During shift, the block passes the slow test clock. When scan enable falls, two flip-flops synchronise the fall to the functional clock and a counter opens a clock gate for exactly two of its cycles. The functional clock runs free all along; the block chooses which of its edges reach the flops.</p>
+<p>Under JTAG the TAP drives the same block: its gated TCK is the slow clock, and SCAN_AS turns at-speed capture on. The pulses come while the TAP waits in Run-Test/Idle.</p>
+</div>
+<figure class="panel">
+<svg viewBox="0 0 540 300" role="img" aria-label="Waveforms: during shift the flops see the slow clock; after scan enable falls they see exactly two functional clock pulses">
+<g font-family="Inter,sans-serif" font-size="12" fill="currentColor" stroke="currentColor" stroke-width="1.6" fill-opacity="1">
+<g stroke="none"><text x="0" y="44">slow clock</text><text x="0" y="104">scan enable</text><text x="0" y="164">functional</text><text x="0" y="234" font-weight="600">to the flops</text></g>
+<path id="w1" fill="none"/><path id="w2" fill="none"/><path id="w3" fill="none"/><path id="w4" fill="none" stroke="var(--g)" stroke-width="2.6"/>
+<g stroke="none"><text x="140" y="280" text-anchor="middle">shift</text><text x="330" y="280" text-anchor="middle">launch, capture</text><text x="470" y="280" text-anchor="middle">shift out</text></g>
+</g>
+</svg>
+<figcaption>The functional clock runs free. The block lets through the slow clock while shifting, and two fast edges after scan enable falls.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band" id="verdict">
+<div class="wrap">
+<h2>The run fails when the test is not good enough</h2>
+<p>SiFT puts its results into sipath's verdict as checks. A required check that fails fails the verification and the exit status, while the step still writes its patterns and its report, so there is something to look at.</p>
+<div class="tbl"><table class="stack" id="vtab"><thead><tr><th>check</th><th>what it proves</th><th>OpenFrame chip</th><th>picorv32 block</th></tr></thead><tbody></tbody></table></div>
+<p class="note" id="vnote"></p>
+<h3>Antenna: report the worst ratio instead of repairing</h3>
+<p>By default sipath inserts diodes where a wire's charge exceeds the PDK's limit, and the antenna check is required. On picorv32 the block was routed without diodes: <code>antenna_repair: false</code> on both routing steps, and <code>antenna</code> left out of signoff's <code>require</code>. Signoff then reports the violations and the worst ratio, the worst wire's area ratio against its limit, rather than failing. Keep the SiFT checks in the list you write:</p>
+<pre>- step: route_digital
+  variants: [{antenna_repair: false}]
+- step: route_repair
+  variants: [{antenna_repair: false}]
+- step: signoff
+  variants: [{require: [drc, density, lvs, setup, hold, drv, annotation,
+                        harness, sift_chain, sift_equiv, sift_timing]}]</pre>
+</div>
+</section>
+
+<section class="band mist" id="handoff">
+<div class="wrap two">
+<div>
+<h2>What goes to the tester</h2>
+<p>Each run writes the patterns in the formats test equipment reads, next to a report that says what was proven on which netlist.</p>
+<div class="tbl"><table class="stack"><thead><tr><th>file</th><th>for</th></tr></thead><tbody>
+<tr><td><code>*.stil</code></td><td>Scan patterns through scan pins (IEEE 1450), stuck-at and transition.</td></tr>
+<tr><td><code>*.svf</code></td><td>The same patterns through the TAP: what a JTAG probe or a tester without scan pins plays.</td></tr>
+<tr><td><code>*.bsdl</code></td><td>The boundary register and the TAP's instructions, for board test tools.</td></tr>
+<tr><td><code>sift_report.md</code>, <code>.html</code></td><td>The verdict, coverage by fault class, the missed faults, test time and data volume.</td></tr>
+<tr><td><code>sift_faults.json</code></td><td>Every fault and its class, for diagnosis later.</td></tr>
+</tbody></table></div>
+</div>
+<div>
+<h3 style="margin-top:0">Before tape-out</h3>
+<ul>
+<li>The verification passed with no SiFT check failed or skipped by accident.</li>
+<li>The coverage minimums are the ones your test plan asks for.</li>
+<li>The test time fits the tester's budget at the shift period or TCK you will really use (<code>replay.period</code>, <code>tap.tck_period</code>).</li>
+<li>The missed faults in the report are understood: untestable, blocked by a tie, or lost to compression.</li>
+<li>For an OpenFrame chip, the frame's precheck passed in the same run.</li>
+</ul>
+<p>Next: the <a href="tutorial.md">step-by-step tutorial</a> on gcd8, the <a href="sift.md">user guide</a> and the <a href="reference.md">reference</a>.</p>
+</div>
+</div>
+</section>
+
+<script>
+window.SIFT_RUN = {
+chip: {
+  stats: [
+    ['2 × 26–27', 'scan chains: all 53 of the core’s flip-flops', true],
+    ['8', 'boundary cells, one per core pad'],
+    ['239', 'cells for the TAP and the boundary register'],
+    ['15', 'cells of clock control on the clock pad, 4 of them flip-flops'],
+    ['100 %', 'stuck-at test coverage, 52 patterns', true],
+    ['100 %', 'transition test coverage, 81 patterns', true],
+    ['0.35 ms', 'stuck-at test through the TAP at a 100 ns TCK'],
+    ['0.54 ms', 'transition test through the TAP, two pulses 20 ns apart'],
+    ['27 / 27', 'JTAG self-test checks: IDCODE, BYPASS, SAMPLE, PRELOAD, EXTEST, INTEST'],
+    ['12 / 12', 'clock-control pulse checks on the final netlist'],
+    ['+12.6 ns', 'worst setup slack of the at-speed capture, 9 corners'],
+    ['passed', 'the OpenFrame precheck, in the same run', true]]
+},
+pico: {
+  stats: [
+    ['1,596', 'scannable flip-flops in 40 chains of 38–40', true],
+    ['48', 'shifts per load: 40 plus 8 to warm up the LFSR; 798 on two chains without the codec (16.6×)'],
+    ['171', 'cells of codec: the LFSR, the phase shifter and the XOR compactor'],
+    ['99.98 %', 'stuck-at test coverage, 562 patterns compacted from 1,954', true],
+    ['99.8 %', 'transition test coverage, 1,296 patterns at 24 ns', true],
+    ['0 / 6', 'faults lost to compression: stuck-at / transition'],
+    ['2.76 ms', 'stuck-at test at 100 ns per shift (target 4 ms)', true],
+    ['6.60 ms', 'transition test: no target set for it'],
+    ['337,200', 'bits of stuck-at test data'],
+    ['12 / 12', 'clock-control pulse checks on the final netlist, narrowest phase 12 ns'],
+    ['+9.5 ns', 'worst setup slack of the at-speed capture, 9 corners'],
+    ['3.01×', 'worst antenna ratio against its limit: 22 violations, allowed in this run']],
+  bars: [['1 chain, 1,596 shifts', 89.9], ['2 chains, 798 shifts', 45.0], ['40 chains behind 2 pins, 48 shifts', 2.76, true]],
+  barnote: 'The same 562 patterns, (patterns + 1) × (shifts + 1) cycles at 100 ns. Two pins without compression would need 45 ms; the codec brings it to 2.76 ms on the same two pins.'
+},
+verdict: [
+  ['equivalence', 'synthesis kept the RTL’s behaviour', 'passed', 'inconclusive: induction timed out'],
+  ['drc, lvs', 'the layout is legal and matches the netlist', 'passed', 'passed'],
+  ['antenna', 'no wire collects enough charge to damage a gate', 'passed: 0 violations, worst 0.82 of the limit', '22 violations, worst 3.01×: reported, not required'],
+  ['setup, hold', 'functional timing at every corner', 'passed', 'passed'],
+  ['sift_chain', 'every chain shifts end to end in the routed netlist', 'passed', 'passed'],
+  ['sift_equiv', 'with test mode off, scan insertion changed nothing', 'passed', 'passed'],
+  ['sift_timing', 'shift and at-speed capture meet timing', 'passed', 'passed'],
+  ['sift_test_coverage', 'stuck-at coverage meets its minimum', '100 % (min 95)', '99.98 % (min 99)'],
+  ['sift_tdf_coverage', 'transition coverage meets its minimum', 'skipped: no minimum set', '99.8 % (min 99)'],
+  ['sift_scan_replay', 'the stuck-at patterns pass on the final netlist', '52 / 52', '562 / 562'],
+  ['sift_tdf_replay', 'the transition patterns pass on the final netlist', '81 / 81', '1,296 / 1,296'],
+  ['sift_occ_pulse', 'clock control gives the right pulses', '12 / 12', '12 / 12'],
+  ['sift_jtag_selftest', 'the TAP and the boundary register work', '27 / 27', 'no TAP'],
+  ['sift_jtag_scan', 'patterns pass through the TAP', '8 / 8 stuck-at, 8 / 8 transition', 'no TAP'],
+  ['sift_test_time', 'the test fits its time budget', 'skipped: no target', '2.76 ms (target 4)'],
+  ['precheck', 'the OpenFrame shuttle’s own checks', 'passed', 'not a chip']],
+vnote: 'The chip’s verification passed. picorv32’s DFT passed, but its verification is inconclusive for a reason outside DFT: sipath proves that synthesis kept the RTL’s behaviour by induction, and on picorv32’s 32 × 32 register file the proof does not finish within its 10-minute limit. SiFT’s own sift_equiv, which compares the netlist before and after scan insertion, passed. The picorv32 block was routed without antenna diodes, so signoff reports its violations and the worst ratio instead of failing.',
+tapnum: 'On the chip the SCAN register is 61 bits: 8 boundary cells, then the chains of 26 and 27. Its 52 stuck-at patterns take (52 + 1) · (61 + 5) + 20 = 3,518 TCK cycles, 0.352 ms at 100 ns, exactly what the SVF takes. At a 20 ns functional clock the two fast pulses fit in the TAP\u2019s own cycles, so the 81 transition patterns need no idle cycles: 0.543 ms.',
+};
+</script>
+<script>
+{
+const $ = s => document.querySelector(s);
+const NS = 'http://www.w3.org/2000/svg';
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ---------- run numbers (filled from the two runs) ---------- */
+const RUN = window.SIFT_RUN || {};
+
+/* ---------- scan chain stepper ---------- */
+const N = 6;
+const PAT = [1, 0, 1, 1, 0, 1];      // the pattern for the stuck-at test
+const PAT2 = [0, 1, 0, 0, 1, 1];     // the transition test: g2 rises between launch and capture
+const FAULT_NET = 2;                 // the broken gate: g2's output
+// the logic under test: g_k feeds flop k from its neighbours
+const GATES = [
+  { op: 'AND', ins: [0, 1] }, { op: 'XOR', ins: [1, 2] }, { op: 'OR', ins: [2, 3] },
+  { op: 'NAND', ins: [3, 4] }, { op: 'XOR', ins: [4, 5] }, { op: 'AND', ins: [5, 0] }];
+const ev = (g, q) => { const [a, b] = g.ins.map(i => q[i]);
+  return g.op === 'AND' ? a & b : g.op === 'OR' ? a | b : g.op === 'XOR' ? a ^ b : 1 - (a & b); };
+function logic(q, fault, prev) {
+  return GATES.map((g, k) => {
+    let v = ev(g, q);
+    if (fault && k === FAULT_NET) {
+      if (mode === 'sa') v = 0;                                  // stuck at 0
+      else if (prev && ev(g, prev) === 0 && v === 1) v = 0;      // slow to rise: still 0 one period later
+    }
+    return v;
+  });
+}
+let mode = 'sa', fault = false, seq = [], at = 0, timer = null;
+function build() {
+  const s = [];
+  const p = mode === 'sa' ? PAT : PAT2;
+  let q = [0, 0, 0, 0, 0, 0];
+  s.push({ q: q.slice(), se: 1, ph: 'Ready. Scan enable is 1: the flip-flops form a shift register from scan-in to scan-out.', out: [] });
+  for (let k = 0; k < N; k++) {
+    q = [p[N - 1 - k], ...q.slice(0, N - 1)];
+    s.push({ q: q.slice(), se: 1, ph: `Shift ${k + 1} of ${N}: one bit of the pattern enters at scan-in, every bit moves one flip-flop along.`, out: [], si: p[N - 1 - k] });
+  }
+  const good = mode === 'sa' ? logic(q, false) : logic(logic(q, false), false, q);
+  let got;
+  if (mode === 'sa') {
+    got = logic(q, fault);
+    s.push({ q: got.slice(), se: 0, ph: 'Capture: scan enable 0, one clock pulse. Each flip-flop takes its gate\'s output: the logic\'s answer to the pattern.' + (fault ? ' The broken gate g2 answers 0, whatever its inputs.' : ''), out: [], cap: 1 });
+  } else {
+    const l = logic(q, false);
+    s.push({ q: l.slice(), se: 0, ph: 'Launch: the first fast pulse. The flip-flops take the logic\'s answer, and some gate inputs change.', out: [], cap: 1 });
+    got = logic(l, fault, q);
+    s.push({ q: got.slice(), se: 0, ph: 'Capture: the second pulse, one functional period later. A gate that switched too slowly has not settled yet.' + (fault ? ' g2 should rise to 1, but it is slow: the flip-flop still sees 0.' : ''), out: [], cap: 2 });
+  }
+  q = got.slice();
+  const out = [];
+  for (let k = 0; k < N; k++) {
+    const bit = q[N - 1];
+    out.push({ v: bit, want: good[N - 1 - k] });
+    q = [0, ...q.slice(0, N - 1)];
+    const bad = out.some(o => o.v !== o.want);
+    s.push({ q: q.slice(), se: 1, ph: `Unload ${k + 1} of ${N}: the answer leaves at scan-out and the tester compares it with the expected bit` + (k === N - 1 ? (bad ? '. A mismatch: the tester has found the broken gate.' : '. All bits match: this chip passes the pattern.') : '. (The next pattern would shift in at the same time.)'), out: out.slice() });
+  }
+  return s;
+}
+const sc = $('#sc');
+function el(tag, at, txt) { const e = document.createElementNS(NS, tag); for (const k in at) e.setAttribute(k, at[k]); if (txt != null) e.textContent = txt; return e; }
+function draw() {
+  const st = seq[at];
+  sc.replaceChildren();
+  const g = el('g', { 'font-family': 'Inter,sans-serif', 'font-size': 13, fill: 'currentColor' });
+  sc.append(g);
+  const X = k => 70 + k * 74, Y = 60;
+  g.append(el('text', { x: 6, y: Y + 26 }, 'scan-in'));
+  g.append(el('text', { x: 574, y: Y + 26, 'text-anchor': 'end' }, 'scan-out'));
+  if (st.si != null) g.append(el('text', { x: 30, y: Y + 50, 'font-weight': 700, 'text-anchor': 'middle', fill: 'var(--gink)' }, st.si));
+  for (let k = 0; k < N; k++) {
+    const x = X(k);
+    g.append(el('rect', { x, y: Y, width: 46, height: 46, rx: 6, fill: st.q[k] ? 'var(--g)' : 'none', 'fill-opacity': st.q[k] ? .85 : 1, stroke: 'currentColor', 'stroke-width': 1.6 }));
+    g.append(el('text', { x: x + 23, y: Y + 30, 'text-anchor': 'middle', 'font-weight': 700, 'font-size': 18 }, st.q[k]));
+    g.append(el('text', { x: x + 23, y: Y - 10, 'text-anchor': 'middle', 'font-size': 12 }, 'q' + k));
+    g.append(el('line', { x1: k ? X(k - 1) + 46 : 58, y1: Y + 23, x2: x, y2: Y + 23, stroke: 'currentColor', 'stroke-width': st.se ? 2.2 : .8, 'stroke-dasharray': st.se ? '' : '3 4' }));
+    // gate
+    const gx = x + 23, gy = 190, broke = fault && k === FAULT_NET;
+    g.append(el('rect', { x: gx - 26, y: gy - 16, width: 52, height: 32, rx: 14, fill: 'none', stroke: broke ? 'var(--bad)' : 'currentColor', 'stroke-width': broke ? 2.4 : 1.4 }));
+    g.append(el('text', { x: gx, y: gy + 5, 'text-anchor': 'middle', 'font-size': 11, fill: broke ? 'var(--bad)' : 'currentColor' }, 'g' + k + ' ' + GATES[k].op));
+    g.append(el('line', { x1: gx - 12, y1: gy - 16, x2: x + 10, y2: Y + 46, stroke: broke ? 'var(--bad)' : 'currentColor', 'stroke-width': st.se ? .9 : 2.4, 'stroke-dasharray': st.se ? '3 4' : '' }));
+    GATES[k].ins.forEach((i, j) => g.append(el('line', { x1: X(i) + 34, y1: Y + 46, x2: gx + 6 + 10 * j, y2: gy - 16, stroke: 'currentColor', 'stroke-width': .7, opacity: .5 })));
+  }
+  g.append(el('line', { x1: X(N - 1) + 46, y1: Y + 23, x2: 512, y2: Y + 23, stroke: 'currentColor', 'stroke-width': 2.2 }));
+  g.append(el('text', { x: 290, y: 245, 'text-anchor': 'middle', 'font-size': 12, opacity: .75 }, 'thin lines: each gate reads two flip-flops; heavy line: it drives one flip-flop’s D at capture'));
+  g.append(el('text', { x: 6, y: 290, 'font-size': 12 }, 'scan enable ' + st.se + (st.cap ? (mode === 'sa' ? ' · capture pulse' : st.cap === 1 ? ' · launch pulse' : ' · capture pulse') : '')));
+  st.out.forEach((o, i) => {
+    const x = 330 + i * 36, bad = o.v !== o.want;
+    g.append(el('rect', { x, y: 272, width: 30, height: 30, rx: 5, fill: 'none', stroke: bad ? 'var(--bad)' : 'var(--g)', 'stroke-width': 2 }));
+    g.append(el('text', { x: x + 15, y: 293, 'text-anchor': 'middle', 'font-weight': 700, fill: bad ? 'var(--bad)' : 'currentColor' }, o.v));
+    g.append(el('text', { x: x + 15, y: 320, 'text-anchor': 'middle', 'font-size': 11, opacity: .75 }, 'want ' + o.want));
+  });
+  $('#say').textContent = st.ph;
+  $('#bstep').disabled = at >= seq.length - 1;
+}
+function reset() { stop(); seq = build(); at = 0; draw(); }
+function step() { if (at < seq.length - 1) { at++; draw(); } else stop(); }
+function stop() { clearInterval(timer); timer = null; $('#bplay').textContent = 'Play'; }
+$('#bstep').addEventListener('click', () => { stop(); step(); });
+$('#breset').addEventListener('click', reset);
+$('#bplay').addEventListener('click', () => {
+  if (timer) return stop();
+  if (at >= seq.length - 1) reset();
+  $('#bplay').textContent = 'Pause';
+  timer = setInterval(step, reduce ? 1600 : 900);
+});
+$('#smode').addEventListener('change', e => { mode = e.target.value; reset(); });
+$('#cfault').addEventListener('change', e => { fault = e.target.checked; const k = at; seq = build(); at = Math.min(k, seq.length - 1); draw(); });
+reset();
+
+/* ---------- pads ---------- */
+{
+  const pads = $('#pads');
+  const names = ['0 clock', '1 in[0]', '2 in[1]', '3 in[2]', '4 in[3]', '5 out[0]', '6 out[1]', '7 out[2]', '8 out[3]', '9 TCK', '10 TMS', '11 TDI', '12 TRST_N', '13 TDO', '14 unused'];
+  names.forEach((n, i) => {
+    const y = 60 + i * 30, jt = i >= 9 && i <= 13, io = i >= 1 && i <= 8;
+    pads.append(el('rect', { x: 290, y, width: 22, height: 22, rx: 3, fill: jt ? 'var(--g)' : 'none', stroke: 'currentColor', 'stroke-width': 1.4 }));
+    pads.append(el('text', { x: 320, y: y + 16 }, n));
+    const tx = io ? 240 : 230;
+    if (io) pads.append(el('rect', { x: 246, y: y + 5, width: 12, height: 12, fill: 'var(--g)', stroke: 'currentColor' }));
+    const ty = i === 0 ? 100 : jt ? 400 + (i - 9) * 10 : 160 + (i - 1) * 22;
+    if (i < 14) pads.append(el('path', { d: `M290 ${y + 11} H${io ? 258 : 262} ${io ? `M246 ${y + 11}` : ''} L230 ${ty}`, fill: 'none', stroke: 'currentColor', 'stroke-width': 1, opacity: .7 }));
+  });
+}
+
+/* ---------- TAP ---------- */
+{
+  const S = { TLR: [60, 40, 'Test-Logic-Reset'], RTI: [60, 110, 'Run-Test/Idle'], SDR: [200, 110, 'Select-DR'], CDR: [200, 170, 'Capture-DR'], SHDR: [200, 230, 'Shift-DR'], E1DR: [200, 290, 'Exit1-DR'], PDR: [200, 350, 'Pause-DR'], E2DR: [200, 410, 'Exit2-DR'], UDR: [200, 450, 'Update-DR'],
+    SIR: [380, 110, 'Select-IR'], CIR: [380, 170, 'Capture-IR'], SHIR: [380, 230, 'Shift-IR'], E1IR: [380, 290, 'Exit1-IR'], PIR: [380, 350, 'Pause-IR'], E2IR: [380, 410, 'Exit2-IR'], UIR: [380, 450, 'Update-IR'] };
+  const T = 6; // a short data register for the picture
+  const walk = [['TLR', 1, 'Reset: five TCKs with TMS 1 always end here.'], ['RTI', 0, 'Run-Test/Idle: the TAP waits.'], ['SDR', 1, 'TMS 1: towards the registers.'], ['SIR', 1, 'TMS 1 again: the instruction register.'], ['CIR', 0, 'Capture-IR.']];
+  for (let k = 0; k < 4; k++) walk.push(['SHIR', 0, `Shift-IR: instruction bit ${k + 1} of 4 of SCAN (0100) enters from TDI.`]);
+  walk.push(['E1IR', 1, 'Exit1-IR: the last bit went in with TMS 1.'], ['UIR', 1, 'Update-IR: SCAN is now the instruction. Test mode is on; TDI to TDO is the boundary cells, then every chain.'], ['RTI', 0, 'Run-Test/Idle. The 20 set-up cycles are done; from here each pattern is the same loop.'],
+    ['SDR', 1, 'Pattern: Select-DR (1 of the 5 extra cycles).'], ['CDR', 0, 'Capture-DR (2 of 5): the register takes the logic\'s answer to the previous pattern. Under SCAN_AS the two fast pulses came in Run-Test/Idle before this.']);
+  for (let k = 0; k < T; k++) walk.push(['SHDR', 0, `Shift-DR: bit ${k + 1} of T. The next pattern enters at TDI while the answer leaves at TDO.`]);
+  walk.push(['E1DR', 1, 'Exit1-DR: the last bit, with TMS 1.'], ['UDR', 1, 'Update-DR (4 of 5).'], ['RTI', 0, 'Run-Test/Idle (5 of 5), plus idle cycles for SCAN_AS. The next pattern starts again at Select-DR.']);
+  const E = [['TLR', 'RTI'], ['RTI', 'SDR'], ['SDR', 'CDR'], ['SDR', 'SIR'], ['CDR', 'SHDR'], ['SHDR', 'E1DR'], ['E1DR', 'PDR'], ['PDR', 'E2DR'], ['E2DR', 'UDR'], ['E1DR', 'UDR'], ['UDR', 'RTI'], ['SIR', 'CIR'], ['CIR', 'SHIR'], ['SHIR', 'E1IR'], ['E1IR', 'PIR'], ['PIR', 'E2IR'], ['E2IR', 'UIR'], ['E1IR', 'UIR'], ['UIR', 'RTI'], ['SIR', 'TLR']];
+  const svg = $('#tsvg');
+  let i = 0, tm = null;
+  const used = () => new Set(walk.slice(0, i + 1).map(w => w[0]));
+  function tdraw() {
+    svg.replaceChildren();
+    const g = el('g', { 'font-family': 'Inter,sans-serif', 'font-size': 12, fill: 'currentColor' });
+    svg.append(g);
+    const u = used(), cur = walk[i][0];
+    for (const [a, b] of E) {
+      const [x1, y1] = S[a], [x2, y2] = S[b];
+      g.append(el('line', { x1: x1 + 50, y1: y1 + 14, x2: x2 + 50, y2: y2 + 14, stroke: 'currentColor', 'stroke-width': 1, opacity: .35 }));
+    }
+    for (const k in S) {
+      const [x, y, n] = S[k], on = k === cur, been = u.has(k);
+      g.append(el('rect', { x, y, width: 100, height: 28, rx: 14, fill: on ? 'var(--g)' : 'var(--bg)', stroke: on ? 'var(--g)' : 'currentColor', 'stroke-width': on ? 2.4 : been ? 1.6 : .8, opacity: on || been ? 1 : .6 }));
+      g.append(el('text', { x: x + 50, y: y + 18, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': on ? 700 : 400, fill: on ? '#04170d' : 'currentColor' }, n));
+    }
+    const tms = walk.slice(1, i + 1).map(w => w[1]).join('');
+    g.append(el('text', { x: 10, y: 468, 'font-size': 12 }, `TCK ${i}  ·  TMS so far: ${tms.slice(-28)}`));
+    $('#tsay').textContent = walk[i][2];
+    $('#tnext').disabled = i >= walk.length - 1;
+  }
+  const tstop = () => { clearInterval(tm); tm = null; $('#tplay').textContent = 'Play'; };
+  $('#tnext').addEventListener('click', () => { tstop(); if (i < walk.length - 1) { i++; tdraw(); } });
+  $('#treset').addEventListener('click', () => { tstop(); i = 0; tdraw(); });
+  $('#tplay').addEventListener('click', () => {
+    if (tm) return tstop();
+    if (i >= walk.length - 1) i = 0;
+    $('#tplay').textContent = 'Pause';
+    tm = setInterval(() => { if (i < walk.length - 1) { i++; tdraw(); } else tstop(); }, reduce ? 1400 : 700);
+  });
+  tdraw();
+}
+
+/* ---------- codec chains ---------- */
+{
+  const c = $('#chs');
+  for (let k = 0; k < 9; k++) {
+    const y = 72 + k * 26;
+    if (k === 6) { c.append(el('text', { x: 319, y: y + 12, 'text-anchor': 'middle' }, '⋮ 34 more')); continue; }
+    c.append(el('line', { x1: 226, y1: y + 8, x2: 412, y2: y + 8, stroke: 'currentColor', 'stroke-width': 1 }));
+    for (let j = 0; j < 7; j++) c.append(el('rect', { x: 240 + j * 23, y: y + 1, width: 14, height: 14, rx: 2, fill: 'var(--g)', opacity: .7 }));
+  }
+}
+
+/* ---------- clock-control waveforms ---------- */
+{
+  const x0 = 90, hi = (y, a, b) => `H${a} V${y - 22} H${b} V${y}`;
+  let slow = 'M' + x0 + ' 50', d4 = 'M' + x0 + ' 240';
+  for (const a of [110, 160, 210]) { slow += hi(50, a, a + 22); d4 += hi(240, a, a + 22); }
+  slow += ' H420'; d4 += ' H420';
+  for (const a of [440, 490]) { slow += hi(50, a, a + 22); }
+  slow += ' H540';
+  let fast = 'M' + x0 + ' 170';
+  for (let a = x0 + 6; a < 536; a += 20) fast += hi(170, a, a + 10);
+  fast += ' H540';
+  const se = `M${x0} 88 H262 V110 H425 V88 H540`;
+  d4 = d4.replace(' H420', ` H${x0 + 6 + 20 * 12} V218 H${x0 + 16 + 20 * 12} V240 H${x0 + 6 + 20 * 13} V218 H${x0 + 16 + 20 * 13} V240 H440 V218 H462 V240 H490 V218 H512 V240 H540`);
+  $('#w1').setAttribute('d', slow); $('#w2').setAttribute('d', se); $('#w3').setAttribute('d', fast); $('#w4').setAttribute('d', d4);
+}
+
+/* ---------- run numbers into the page ---------- */
+{
+  const stat = (id, rows) => { $(id).innerHTML = rows.map(([v, l, hit]) => `<div class="${hit ? 'hit' : ''}"><b>${v}</b><span>${l}</span></div>`).join(''); };
+  if (RUN.chip) stat('#chipstat', RUN.chip.stats);
+  if (RUN.pico) {
+    stat('#picostat', RUN.pico.stats);
+    const mx = Math.max(...RUN.pico.bars.map(b => b[1]));
+    $('#pbars').innerHTML = RUN.pico.bars.map(([n, v, on]) => `<div class="bar"><span>${n}</span><i class="${on ? 'on' : ''}" style="width:${Math.max(1.5, 100 * v / mx)}%"></i><em>${v} ms</em></div>`).join('');
+    $('#pbarnote').textContent = RUN.pico.barnote;
+  }
+  if (RUN.verdict) {
+    $('#vtab tbody').innerHTML = RUN.verdict.map(r => `<tr>${r.map((c, k) => `<td>${k === 0 ? `<code>${c}</code>` : c}</td>`).join('')}</tr>`).join('');
+    $('#vnote').textContent = RUN.vnote || '';
+  }
+  if (RUN.tapnum) $('#tapnum').textContent = RUN.tapnum;
+}
+}
+</script>
+</body>
+</html>
