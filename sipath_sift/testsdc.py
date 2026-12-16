@@ -18,13 +18,14 @@ times like a shift cycle with slower data paths, so it adds nothing.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from sipath.tools.openroad.tcl import q
 
 # statements at the start of a line (or after "{" or ";"), so a commented-out one ("# create_clock ...") is not read
-_CLOCK = re.compile(r"(?:^|[;{])[ \t]*create_clock\b(?P<args>[^\n]*)", re.M)
-_PERIOD = re.compile(r"-period\s+([\d.eE+-]+)")
+_CLOCK = re.compile(r"(?:^|[;{])[ \t]*create_clock\b(?P<args>[^\n;#]*)", re.M)
+_PERIOD = re.compile(r"-period\s+([\d.eE+-]+)(?=\s|$)")
 _NAME = re.compile(r"-name\s+(\{[^}]*\}|\"[^\"]*\"|\S+)")
 _PORTS = re.compile(r"get_ports\s+(\{[^}]*\}|\"[^\"]*\"|[^\]\s]+)")
 _UNCERTAINTY = re.compile(r"(?:^|[;{])[ \t]*set_clock_uncertainty\s+(?:-\w+\s+)*([\d.eE+-]+)", re.M)
@@ -124,18 +125,45 @@ def shift(db_: dict, inputs: list[str], outputs: list[str], design_sdc: str, per
     return "\n".join(lines) + "\n", period
 
 
-def capture(db_: dict, design_sdc: str, io_delay: float) -> str:
+def retime_capture(sdc: str, clocks: list[str], period: float) -> str:
+    """Change only the test domain's literal period. Do not guess at complex Tcl or waveform edges."""
+    if not math.isfinite(period) or period <= 0:
+        raise ValueError("at_speed.period must be positive and finite")
+    sdc = sdc.replace("\\\n", " ")
+    matches = []
+    for m in _CLOCK.finditer(sdc):
+        ports = [p for group in _PORTS.findall(m["args"]) for p in group.strip('{}"').split()]
+        if set(ports).intersection(clocks):
+            matches.append((m, ports))
+    if len(matches) != 1 or len(clocks) != 1 or matches[0][1] != clocks:
+        raise ValueError(f"at_speed.period needs a single create_clock on the test clock port {clocks}")
+    m, _ = matches[0]
+    value = _PERIOD.search(m["args"])
+    if not value:
+        raise ValueError("at_speed.period requires a literal create_clock -period in the design SDC")
+    if float(value[1]) == period:
+        return sdc
+    if "-waveform" in m["args"]:
+        raise ValueError("at_speed.period differs from a clock with an explicit -waveform: supply a matching SDC")
+    start = m.start("args")
+    return sdc[:start + value.start(1)] + str(period) + sdc[start + value.end(1):]
+
+
+def capture(db_: dict, design_sdc: str, io_delay: float, period: float | None = None) -> str:
     """The capture-mode SDC: the design's, then scan enable 0, holds and scan-port delays."""
     ports = db_["ports"]
     clocks = list(db_["constraints"].get("clocks") or [])
+    occ = db_.get("occ")
+    if period is not None:
+        domains = [d["clock"] for d in occ["domains"]] if occ else clocks
+        design_sdc = retime_capture(design_sdc, domains, period)
     found = [c for c in design_clocks(design_sdc) if c["name"]]
     if not found:
         raise ValueError("no create_clock -period in the design SDC: capture mode has no clock to time against")
     ref = next((c for c in found if set(c["ports"]) & set(clocks)), found[0])
     holds = {p: v for p, v in (db_["constraints"].get("hold") or {}).items() if p not in clocks}
-    occ = db_.get("occ")
     if occ:
-        holds[occ["at_speed"]] = 1  # launch and capture through the clock control, at the functional period
+        holds[occ["at_speed"]] = 1
     d = io_delay * ref["period"]
     lines = [design_sdc.rstrip(), "", f"# SiFT capture mode: {ports['se']} = 0"
              + (f", {occ['at_speed']} = 1 (at speed, through the clock control)" if occ else ""),

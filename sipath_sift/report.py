@@ -262,9 +262,7 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
             how = ("the on-chip clock control makes them from the functional clock" if db_.get("occ")
                    else "extensions.sift.at_speed: the tester pulses the clock port")
             notes.append(f"transition faults: the patterns assume launch and capture pulses {_f(t['period_ns'])} ns "
-                         f"apart ({how}); sift_timing's capture mode times the flip-flop-to-flip-flop paths they "
-                         "test at the design's clock period; replay checks the logic of every pattern, not its "
-                         "timing")
+                         f"apart ({how}). Check capture timing in sift_timing. Replay checks pattern logic only.")
     # on-chip clock control
     oc_rec = db_.get("occ")
     virt = bool((db_.get("ports") or {}).get("virtual"))
