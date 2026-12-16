@@ -122,7 +122,8 @@ def sift_prep(ctx):
         for p, v in jtag.TEST_HOLDS.items():  # the TAP in Test-Logic-Reset, every cell transparent
             user_holds.setdefault(s["tap"]["pins"][p], v)
     virtual = s["access"] == "jtag"  # no test ports: internal nets the TAP drives (sipath_sift.access)
-    findings, holds, summary, todo = drc.check(g, clocks, exclude, se, tm, user_holds)
+    masks = s["constraints"]["mask_outputs"]
+    findings, holds, summary, todo = drc.check(g, clocks, exclude, se, tm, user_holds, masks)
     fix = s["fix"] if ctx.params.get("fix") is None else bool(ctx.params["fix"])
     # test ports
     have = g.mod.port_bits()
@@ -203,7 +204,7 @@ def sift_prep(ctx):
         if virtual:  # test mode and scan enable (the clock-gate fixes load it) as ports, as the checks see them
             cuts = (tm, se, slow, asp) if occ_rec else (tm, se)
             g = Graph(access.cut(g.mod, lib, [n for n in cuts if access.has_net(g.mod, n)], []), lib)
-        findings, holds, summary, todo = drc.check(g, clocks, exclude, se, tm, user_holds)
+        findings, holds, summary, todo = drc.check(g, clocks, exclude, se, tm, user_holds, masks)
         for f in fixes:
             findings.append({"rule": "fixed", "severity": "info", "what": f["what"], "fix": ", ".join(f["added"])})
         if occ_rec:
