@@ -289,13 +289,15 @@ def comb_loops(g: Graph, fns: _Fns, limit: int = 5) -> list[list[str]]:
 
 # ------------------------------------------------------------------ the rules
 def check(g: Graph, clock_ports: list[str], exclude: list[str], se: str = "scan_en", tm: str = "test_mode",
-          user_holds: dict | None = None) -> tuple[list[dict], dict, dict, list[tuple]]:
+          user_holds: dict | None = None, mask_outputs=()) -> tuple[list[dict], dict, dict, list[tuple]]:
     """(findings, holds {port: value}, flop summary, to-do actions for ``apply``)."""
     found: list[dict] = []
     holds: dict[str, int] = {}
     seen: set = set()
     fns = _Fns(g.lib)
     todo: dict[tuple, list] = {}
+    masked = {b for p in g.mod.ports if p.direction == "output" for b in p.bits()
+              if any_match(b, mask_outputs) or any_match(p.name, mask_outputs)}
 
     def add(rule, severity, what, fix=""):
         if (rule, what) not in seen:
@@ -437,6 +439,8 @@ def check(g: Graph, clock_ports: list[str], exclude: list[str], se: str = "scan_
                     continue
                 for ld in g.loads.get(net, []):
                     if not ld.inst:
+                        if ld.pin in masked:
+                            continue  # only this output is ignored. Check the remaining loads.
                         add("x_output", "error", f"macro output {inst.name}.{o} drives output {ld.pin}",
                             "add the output to constraints.mask_outputs")
                         continue

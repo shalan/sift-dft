@@ -39,7 +39,7 @@ class Graph:
                 n = self.net(net)
                 base = pin.split("[")[0]
                 if c is None:
-                    self.unknown_cells.add(i.cell)
+                    # DRC reports the missing Liberty view. Treat each unknown pin as a load.
                     self.loads[n].append(Pin(i.name, pin))
                     continue
                 d = c.pins.get(base, {}).get("direction", "input")

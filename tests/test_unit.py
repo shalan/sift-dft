@@ -212,6 +212,25 @@ class TestModeRules(unittest.TestCase):
         self.assertEqual(kinds, [("bypass", "f4"), ("force", "f2"), ("force", "gy"), ("force", "l1"),
                                  ("icg", "cg")])
 
+    def test_unknown_cell_has_a_black_box_diagnostic(self):
+        text = "module top(a); input a; MISSING u (.A(a)); endmodule"
+        found = drc.check(Graph(parse_verilog(text, "top"), self.lib), [], [])[0]
+        self.assertTrue(any(f["rule"] == "black_box" and f["severity"] == "error"
+                            and "u (MISSING)" in f["what"] for f in found))
+
+    def test_macro_output_mask_only_suppresses_the_matching_output(self):
+        text = """module top(a, dbg, y);
+ input a; output [1:0] dbg; output y;
+ MACRO u (.A(a), .Z(dbg[0]));
+ MACRO v (.A(a), .Z(dbg[1]));
+ BUF b (.A(dbg[0]), .X(y));
+endmodule"""
+        g = Graph(parse_verilog(text, "top"), self.lib)
+        for mask, expected in [([], 2), (["dbg[0]"], 1), (["dbg"], 0), (["db*"], 0)]:
+            found = drc.check(g, [], [], mask_outputs=mask)[0]
+            self.assertEqual(sum(f["rule"] == "x_output" for f in found), expected)
+            self.assertTrue(any(f["rule"] == "x_source" for f in found))
+
     def test_fixes_clear_every_error(self):
         mod, fixes = self.fixed()
         self.assertEqual(len(fixes), 5)
