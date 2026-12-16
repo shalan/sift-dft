@@ -504,6 +504,17 @@ class TestModeSdc(unittest.TestCase):
         self.assertIn("-period 2.0}", braced)
         self.assertEqual(testsdc.design_clocks("create_clock -name core -period 10*$k [get_ports clk]"), [])
 
+    def test_continued_create_clock(self):
+        for sdc in ("create_clock -name core \\\n    -period 10.0 [get_ports clk]",
+                    "create_clock -name core -period 10.0 \\\n    [get_ports clk]"):
+            with self.subTest(sdc=sdc):
+                text = testsdc.capture(self.DB, sdc, 0.2, 7.0, ["clk", "a"], ["y"])
+                self.assertIn("-period 7.0", text)
+                self.assertIn("set_false_path -setup -from [get_ports {a}]", text)
+                self.assertIn("set_false_path -setup -to [get_ports {y}]", text)
+                self.assertEqual(testsdc.design_clocks(sdc), [{"name": "core", "period": 10.0, "ports": ["clk"]}])
+                self.assertEqual(testsdc.shift(self.DB, ["clk", "a"], ["y"], sdc, None, 0.2)[1], 10.0)
+
     def test_shift(self):
         text, period = testsdc.shift(self.DB, ["clk", "rst_n", "a", "scan_en", "scan_in_0"], ["y", "scan_out_0"],
                                      self.SDC, None, 0.2)
