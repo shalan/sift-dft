@@ -2290,6 +2290,20 @@ class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks
 
 
 class Reference(unittest.TestCase):
+    def test_check_descriptions_for_plain_and_wrapped_functions(self):
+        from unittest.mock import patch
+        from sipath import registry
+        from sipath_sift import reference
+
+        def check(ctx, summary):
+            """Trace the scan chain."""
+
+        entries = {"sift_plain": check, "sift_wrapped": types.SimpleNamespace(fn=check)}
+        with patch.dict(registry.CHECKS, entries, clear=True):
+            text = reference.checks()
+        self.assertIn("| `sift_plain` | Trace the scan chain. |", text)
+        self.assertIn("| `sift_wrapped` | Trace the scan chain. |", text)
+
     def test_reference_is_current(self):
         from sipath_sift import reference
         doc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "reference.md")
