@@ -232,7 +232,9 @@ def checks(res: dict, rpath: str, test_time: tuple[str, str] | None = None) -> d
                                     f"{o['checks'] - o['failed']} of {o['checks']} pulse checks"
                                     + (f"; failed: {o['fails'][:3]}" if o["failed"] else ""), o.get("testbench"))
     tr = res.get("transition")
-    if tr is not None:
+    if res.get("transition_error"):
+        out["sift_tdf_replay"] = chk(False, res["transition_error"])
+    elif tr is not None:
         if not tr["of"]:
             out["sift_tdf_replay"] = {"status": "skipped", "required": False, "detail": "no transition patterns"}
         else:
@@ -258,16 +260,29 @@ def _verilator(ctx, tb: str, net: str, g: Graph, jobs: int, tag: str = "") -> li
     return [os.path.join(mdir, "sift_tb")]
 
 
+class TransitionDataError(RuntimeError):
+    """ATPG recorded a transition test whose replay data is missing or inconsistent."""
+
+
 def _transition(ctx, db_: dict, g: Graph, net: str, chains, period: float, sim: str, jobs: int, sample: int,
                 isample: int, out_dir: str) -> dict | None:
     """The launch-on-capture patterns (patterns_tdf.json) written as their own STIL, testbench and data under
     ``patterns/transition``, and replayed like the stuck-at ones."""
     t = (db_.get("atpg") or {}).get("transition") or {}
     path = t.get("patterns_file")
-    if not path or not os.path.isfile(path):
+    expected = t.get("patterns", 0)
+    if not path and not expected:
         return None
-    with open(path) as fh:
-        pat = json.load(fh)
+    if not path:
+        raise TransitionDataError(f"no pattern file recorded for {expected} transition patterns")
+    try:
+        with open(path) as fh:
+            pat = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise TransitionDataError(f"cannot read transition patterns from {path}: {exc}") from exc
+    if not isinstance(pat, dict) or any(not isinstance(pat.get(k), list) or len(pat[k]) != expected
+                                        for k in ("patterns", "responses")):
+        raise TransitionDataError(f"expected {expected} transition patterns and responses in {path}")
     top = ctx.design.top
     mdl = patterns.model(g, db_, pat, chains, period)
     d = os.path.join(out_dir, "transition")
@@ -438,8 +453,14 @@ def sift_replay(ctx):
         if oc["failed"] or not oc["checks"]:
             failed += 1
             fails.insert(0, f"clock-control pulse test: {oc['failed']} of {oc['checks']} checks failed: {oc['fails'][:3]}")
-    tr = _transition(ctx, db_, g_tb, net_tb, chains, float(r.get("period") or 100),
-                     p.get("simulator") or r["simulator"], jobs, sample, isample, out_dir)
+    try:
+        tr = _transition(ctx, db_, g_tb, net_tb, chains, float(r.get("period") or 100),
+                         p.get("simulator") or r["simulator"], jobs, sample, isample, out_dir)
+    except TransitionDataError as exc:
+        tr = None
+        res["transition_error"] = str(exc)
+        failed += 1
+        fails.append(str(exc))
     if tr is not None:
         tmdl = tr.pop("model", None)
         res["transition"] = tr

@@ -712,6 +712,22 @@ def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None, ex
 
 
 # --------------------------------------------------------------------------- the classification
+def coverages(found: int, total: int, excluded: int) -> dict:
+    """Keep the full ratios for checks, scoring and JSON. Round only when displaying them."""
+    return {"fault_coverage_pct": 100.0 * found / total if total else 100.0,
+            "test_coverage_pct": 100.0 * found / (total - excluded) if total > excluded else 100.0}
+
+
+def display_pct(pct: float, minimum=None) -> str:
+    """Avoid displaying a perfect grade or an apparent pass when a fault was missed."""
+    rounded = round(pct, 2)
+    if minimum is not None:
+        minimum = float(minimum)
+    if (rounded == 100 and pct < 100) or (minimum is not None and (rounded >= minimum) != (pct >= minimum)):
+        return str(pct)
+    return str(rounded)
+
+
 def classify(c: Circuit, inputs: list[str], patterns: list[str], held: dict, masked_nets=(), se: str | None = None,
              roles=None, prover=None) -> dict:
     """Every fault's class. ``inputs``/``patterns``: Quaigh's input order and bit strings. ``held``: the
@@ -783,8 +799,7 @@ def classify(c: Circuit, inputs: list[str], patterns: list[str], held: dict, mas
     found = counts["detected"] + counts["chain"]
     untestable = sum(counts[x] for x in UNTESTABLE)
     return {"model": "stuck-at", "sites": "cell pins of the capture cycle", "faults": total, "classes": counts,
-            "fault_coverage_pct": round(100.0 * found / total, 2) if total else 100.0,
-            "test_coverage_pct": round(100.0 * found / (total - untestable), 2) if total > untestable else 100.0,
+            **coverages(found, total, untestable),
             "list": out, "masks": masks}
 
 
@@ -1006,8 +1021,7 @@ def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, pattern
         if moved:
             total, cl = res["faults"], res["classes"]
             found, untestable = cl["detected"] + cl["chain"], sum(cl[x] for x in UNTESTABLE)
-            res["fault_coverage_pct"] = round(100.0 * found / total, 2) if total else 100.0
-            res["test_coverage_pct"] = round(100.0 * found / (total - untestable), 2) if total > untestable else 100.0
+            res.update(coverages(found, total, untestable))
     if os.path.isfile(full_path):
         res["compression_lost"] = len(lost_to_codec)
     masks = res.pop("masks")

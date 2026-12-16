@@ -148,6 +148,8 @@ netlist with every flop scanned and compacting the result as `sift_atpg` will.
 takes the fewest chains, up to `max`, that meet the target. The report compares
 the final test time with the target, and so does the required check
 `sift_test_time`: a run that misses it fails its verdict and exit status.
+An explicit `sift_stitch.max_chains` variant skips the automatic search.
+The final test-time limit still applies to that variant.
 
 With `access: jtag` the test is the SVF, so the target is judged on the time
 through the TAP at `tap.tck_period`: per pattern one SDR, the walk from

@@ -2151,6 +2151,54 @@ endmodule
 
 
 class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks in the run's verdict
+    def test_coverage_is_not_rounded_before_comparison(self):
+        from sipath_sift.atpg import coverage_check
+        result = {"list": [{"class": "detected"}] * 20000 + [{"class": "undetected"}]}
+        faults_tdf.recount(result)
+        for pct in (result["test_coverage_pct"], faults.coverages(20000, 20003, 2)["test_coverage_pct"]):
+            self.assertLess(pct, 100)
+            self.assertEqual(coverage_check("test", pct, 100, [])["status"], "failed")
+            self.assertEqual(coverage_check("test", pct, 99.995, [])["status"], "passed")
+            self.assertNotEqual(faults.display_pct(pct), "100.0")
+        self.assertEqual(faults.coverages(0, 2, 2)["test_coverage_pct"], 100)
+
+    def test_attempt_minimum_wins_in_both_directions(self):
+        for override, default, status in [(100, 90, "failed"), (90, 100, "passed"), (0, 100, "passed")]:
+            db = dict(Report.DB, atpg=dict(Report.DB["atpg"], min_coverage=override))
+            v = report.verdict(db, Report.SIGNOFF, Report.REPLAY, default)
+            row = next(r for r in v["items"] if r[0] == "stuck-at coverage")
+            self.assertEqual(row[1], status)
+            self.assertIn(f"minimum {override} %", row[2])
+
+    def test_fixed_chain_budget(self):
+        vol = {"time_ms": 0.01, "cycles": 100, "period_ns": 100, "chains": 2, "shift_length": 10}
+        js = {"of": 32, "length": 45, "cycles": 1670, "tck_ns": 80, "time_ms": 0.134}
+        for path, limit, expected in [("tap", 0.001, "failed"), ("tap", 0.1336, "passed"),
+                                      ("ports", 0.01, "passed"), ("ports", 0.0099, "failed")]:
+            tgt = {"fixed": True, "chains": 2, "through": path, "target_ms": limit}
+            verdict = report.test_time({"stitch": {"target": tgt}}, {"jtag_scan": js}, vol)
+            check = replay.checks(Report.REPLAY, "r.json", verdict)["sift_test_time"]
+            self.assertEqual((check["status"], check["required"]), (expected, True))
+            self.assertIn("fixed max_chains=2", check["detail"])
+
+    def test_missing_or_truncated_transition_data_fails_replay(self):
+        def run(t):
+            return replay._transition(None, {"atpg": {"transition": t}}, None, None, [], 100, "icarus", 1, 0, 0, "")
+        self.assertIsNone(run({}))
+        self.assertIsNone(run({"skipped": "unavailable"}))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "patterns_tdf.json")
+            for content in (None, "{", '{"patterns":["1"],"responses":[]}'):
+                if content is not None:
+                    with open(path, "w") as f:
+                        f.write(content)
+                with self.assertRaises(replay.TransitionDataError) as err:
+                    run({"patterns": 1, "patterns_file": path})
+                res = dict(Report.REPLAY, transition_error=str(err.exception))
+                check = replay.checks(res, "r.json")["sift_tdf_replay"]
+                self.assertEqual((check["status"], check["required"]), ("failed", True))
+                self.assertIn(path, check["detail"])
+
     def test_coverage_check(self):
         from sipath_sift.atpg import coverage_check
         self.assertEqual(coverage_check("test coverage", 98.5, None, [])["status"], "skipped")
