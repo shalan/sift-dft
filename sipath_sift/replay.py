@@ -420,7 +420,7 @@ def sift_replay(ctx):
         fails += [f"icarus: {f}" for f in ic["first_failures"]]
     jsample = 8 if r.get("jtag_sample") is None else int(r["jtag_sample"])  # 0: every pattern
     if db_.get("jtag"):  # the TAP and the boundary register, with or without the chains behind it
-        res["jtag"] = _jtag_selftest(ctx, db_, g, real, top, float(r.get("period") or 100))
+        res["jtag"] = _jtag_selftest(ctx, db_, g, real, top, float(s["tap"]["tck_period"]))
         if res["jtag"]["failed"] or not res["jtag"]["checks"]:
             failed += 1
             fails.insert(0, f"JTAG self-test: {res['jtag']['failed']} of {res['jtag']['checks']} checks failed: "
@@ -443,6 +443,9 @@ def sift_replay(ctx):
     if tr is not None:
         tmdl = tr.pop("model", None)
         res["transition"] = tr
+        if access.virtual(db_) and tr["of"] and not (db_.get("occ") and
+                (db_.get("stitch") or {}).get("jtag_scan") and tmdl and tmdl.patterns):
+            raise RuntimeError("sift_replay: JTAG-only transition patterns require replay through SCAN_AS")
         if (db_.get("stitch") or {}).get("jtag_scan") and db_.get("occ") and tmdl is not None and tmdl.patterns:
             tr["jtag_scan"] = js = _jtag_scan(ctx, db_, tmdl, g, real, top, os.path.dirname(tr["stil"]),
                                               jsample, "_tdf")

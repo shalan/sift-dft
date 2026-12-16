@@ -790,6 +790,54 @@ class BoundaryScan(unittest.TestCase):
         self.assertIn(f'IDCODE_REGISTER of top : entity is "{0x1234567F:032b}";', b)
         self.assertIn("scan_en : in bit", b)
 
+    def test_bus_control_exclusions(self):
+        from sipath_sift import jtag
+        ports = [Port("ctl", "input", 3), Port("q", "output")]
+        skip = jtag.exclusions(ports, {"ctl[0]", "ctl[1]"}, [])
+        cells = jtag.plan(ports, skip)
+        self.assertEqual([c["bit"] for c in cells], ["ctl[2]", "q"])
+        text = jtag.wrapper("top", "core", ports, cells, self.PINS, 1,
+                            scan={"clocks": ["ctl[0]"], "resets": {"ctl[1]": 1},
+                                  "buffer": ("BUF", "A", "X"), "mux": ("MUX", "A0", "A1", "S", "X")})
+        self.assertIn(".A0(ctl[0]), .A1(sift_scan_clk)", text)
+        self.assertIn("assign sift_c_ctl[1] = sift_scan_sel ? 1'b1 : ctl[1]", text)
+
+    def test_tap_observation_points(self):
+        from sipath_sift.atpg import tap_observations
+        db = {"ports": {"virtual": True}, "jtag": {"cells": [{"bit": "q", "dir": "output"}]}}
+        text = """module top(a, q, y);
+ input a; output q; output y; wire sift_c_q;
+ BUF core (.A(a), .X(sift_c_q));
+ BUF pad (.A(sift_c_q), .X(q));
+ BUF other (.A(a), .X(y));
+endmodule"""
+        g = Graph(parse_verilog(text, "top"), lib())
+        view, m = cut.build(g, [], {}, [], observations=tap_observations(db))
+        self.assertEqual((m.po, m.masked), (["q"], ["y"]))
+        self.assertIn("assign sift_po_0 = sift_c_q;", view)
+        self.assertEqual(cut.build(g, [], {}, ["q"], observations=tap_observations(db))[1].po, [])
+        self.assertEqual(tap_observations(dict(db, compress={"tdi_fed": True})), {})
+        self.assertIsNone(tap_observations(dict(db, ports={})))
+        with self.assertRaisesRegex(ValueError, "boundary capture net"):
+            cut.build(g, [], {}, [], observations={"q": "missing"})
+
+    def test_jtag_only_transition_needs_clock_control(self):
+        s = {"access": "jtag", "boundary_scan": {"enable": True}, "atpg": {"transition": True}}
+        d = types.SimpleNamespace(extensions={"sift": s})
+        with self.assertRaisesRegex(ValueError, "SCAN_AS"):
+            config.settings(d)
+        s["access"] = "both"
+        config.settings(d)
+        s.update(access="jtag", at_speed={"mode": "occ"})
+        config.settings(d)
+
+    def test_fractional_mhz_tck(self):
+        from sipath_sift import jtag
+        cells = jtag.plan(self.PORTS, {"clk"})
+        bsdl = jtag.bsdl("top", self.PORTS, cells, self.PINS, 1, 1e9 / 80)
+        hz = bsdl.split("TAP_SCAN_CLOCK of tck : signal is (")[1].split(",")[0]
+        self.assertEqual(float(hz), 12_500_000)
+
     def test_testbench_probes(self):
         from sipath_sift import jtag
         cells = jtag.plan(self.PORTS, {"clk"})
