@@ -83,12 +83,13 @@ def transition(ctx, s: dict, lib, g, order, cmap, db_: dict, ins, outs, image, c
 
 def coverage_check(what: str, pct: float, want, evidence: list[str]) -> dict:
     """A coverage figure as a check for sipath's verdict: judged against ``want`` (%), or not required without one."""
+    shown = faults.display_pct(pct, want)
     if want is None:
         return {"status": "skipped", "required": False, "evidence": evidence,
-                "detail": f"{what} {pct} %; no minimum set (extensions.sift.atpg)"}
+                "detail": f"{what} {shown} %; no minimum set (extensions.sift.atpg)"}
     ok = pct >= float(want)
     return {"status": "passed" if ok else "failed", "required": True, "evidence": evidence,
-            "detail": f"{what} {pct} % {'at or above' if ok else 'below'} the minimum {want} %"}
+            "detail": f"{what} {shown} % {'at or above' if ok else 'below'} the minimum {want} %"}
 
 
 @registry.step("sift_atpg", tool=True, score="sift_done", requires={"scan_chains", "signoff"}, provides={"test_patterns"}, params=[
@@ -143,7 +144,8 @@ def sift_atpg(ctx):
     if not cov:
         raise RuntimeError(f"no coverage line in Quaigh's output ({ctx.path('quaigh_atpg.log')})")
     kept, det, tot, pct = cov[-1]
-    coverage = {"model": "stuck-at", "faults": int(tot), "detected": int(det), "coverage_pct": float(pct),
+    pct = 100.0 * int(det) / int(tot) if int(tot) else float(pct)
+    coverage = {"model": "stuck-at", "faults": int(tot), "detected": int(det), "coverage_pct": pct,
                 "network": dict(zip(("inputs", "outputs", "gates", "faults", "unique_faults"),
                                     map(int, netw.groups()))) if netw else None}
     fr = None
@@ -208,6 +210,11 @@ def sift_atpg(ctx):
                                sift_tdf_untestable=sum(cl[x] for x in faults_tdf.EXCLUDED),
                                sift_tdf_missed=cl["undetected"] + cl["aborted"], sift_tdf_s=tdf["seconds"])
             ctx.outputs["patterns_tdf"] = tdf["patterns_file"]
+    want = ctx.params.get("min_coverage")
+    if want is None:
+        want = s["atpg"].get("min_coverage")
+    want_t = s["atpg"].get("transition_min_coverage")
+    db_["atpg"].update(min_coverage=want, transition_min_coverage=want_t)
     sdb.save(ctx, db_)
     lengths = [ch["length"] for ch in db_["chains"]]
     ctx.metrics.update(sift_coverage=float(pct), sift_patterns=len(pats), sift_faults=int(tot),
@@ -216,14 +223,10 @@ def sift_atpg(ctx):
                        sift_shift_cycles=((compress.shifts(db_["chains"], codec["lfsr"]) if codec else max(lengths)) + 1)
                        * len(pats) if lengths else 0)
     ctx.outputs.update(checkpoint=ppath, patterns=ppath)
-    want = ctx.params.get("min_coverage")
-    if want is None:
-        want = s["atpg"].get("min_coverage")
-    judged = fr["test_coverage_pct"] if fr else float(pct)  # SiFT's grading when there is one
+    judged = fr["test_coverage_pct"] if fr else pct
     what = "test coverage" if fr else "Quaigh's coverage"
     ev = [x for x in (ppath, ctx.path("sift_faults.json")) if os.path.isfile(x)]
     checks = {"sift_test_coverage": coverage_check(what, judged, want, ev)}
-    want_t = s["atpg"].get("transition_min_coverage")
     if tdf is not None:
         ev_t = [x for x in (tdf.get("patterns_file"), ctx.path("sift_faults_tdf.json")) if x and os.path.isfile(x)]
         if "skipped" in tdf:

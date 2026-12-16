@@ -426,8 +426,7 @@ def generate(c: F.Circuit, ins: list[str], outs: list[str], held: dict, se: str 
                  seconds=round(time.time() - t0, 1))
     return {"model": "transition (launch-on-capture)", "sites": "cell pins, two capture cycles, flip-flops "
             "observed", "faults": total, "classes": counts,
-            "fault_coverage_pct": round(100.0 * counts["detected"] / total, 2) if total else 100.0,
-            "test_coverage_pct": round(100.0 * counts["detected"] / (total - excl), 2) if total > excl else 100.0,
+            **F.coverages(counts["detected"], total, excl),
             "patterns": pats, "responses": responses(fr, ins, outs, pats), "list": lst, "stats": stats}
 
 
@@ -440,8 +439,7 @@ def recount(res: dict):
     total = len(res["list"])
     excl = sum(counts[x] for x in EXCLUDED)
     res["classes"] = counts
-    res["fault_coverage_pct"] = round(100.0 * counts["detected"] / total, 2) if total else 100.0
-    res["test_coverage_pct"] = round(100.0 * counts["detected"] / (total - excl), 2) if total > excl else 100.0
+    res.update(F.coverages(counts["detected"], total, excl))
 
 
 def codec_second_opinion(full: F.Circuit, res: dict, solve, log=None) -> int:

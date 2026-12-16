@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import re
 
-from .faults import UNTESTABLE
+from .faults import UNTESTABLE, display_pct
 from .faults_tdf import EXCLUDED as TDF_EXCLUDED
 
 UNOBSERVABLE = re.compile(r"unobservable=(\d+)")
@@ -39,7 +39,7 @@ def faults_section(fr: dict) -> list[str]:
     out = ["", "## Faults", "",
            f"Every stuck-at fault on a pin of a cell of the test view ({fr['faults']}: both values on each input and "
            f"output pin), simulated against the patterns; the undetected ones classified. Test coverage "
-           f"**{fr['test_coverage_pct']} %** (found / testable), fault coverage {fr['fault_coverage_pct']} % "
+           f"**{display_pct(fr['test_coverage_pct'])} %** (found / testable), fault coverage {display_pct(fr['fault_coverage_pct'])} % "
            f"(found / all). {fr.get('seconds', '?')} s." +
            (f" Compaction kept {fr['compaction']['after']} of Quaigh's {fr['compaction']['before']} patterns, "
             "detecting the same faults." if fr.get("compaction") else ""), "",
@@ -81,7 +81,7 @@ def transition_section(t: dict, rep: dict | None = None) -> list[str]:
            f"Launch-on-capture: after each load, scan enable 0, then two clock pulses {_f(t['period_ns'])} ns apart; "
            f"the flip-flops are compared at the unload, outputs are not strobed and inputs do not change. Slow-to-rise "
            f"and slow-to-fall on every pin of every cell ({t['faults']}). Test coverage "
-           f"**{t['test_coverage_pct']} %**, fault coverage {t['fault_coverage_pct']} %, {t['patterns']} patterns "
+           f"**{display_pct(t['test_coverage_pct'])} %**, fault coverage {display_pct(t['fault_coverage_pct'])} %, {t['patterns']} patterns "
            f"(compacted from {st.get('patterns_before_compaction', '?')}: {st.get('random_patterns', 0)} random tried, "
            f"{st.get('sat_calls', 0)} SAT runs), {_f(t.get('seconds', '?'))} s.", "",
            "| class | faults | share | meaning |", "|---|---|---|---|"]
@@ -125,8 +125,12 @@ def test_time(db_: dict, replay: dict | None, vol: dict | None) -> tuple[str, st
     tgt = (db_.get("stitch") or {}).get("target")
     if not tgt:
         return None
-    why = ("" if tgt["met"] else "; no chain count up to "
-           f"{'compression.chains' if tgt.get('compression') else 'chains.max'} met it")
+    if tgt.get("fixed"):
+        choice = f"fixed max_chains={tgt['chains']}"
+    else:
+        choice = f"chosen for {tgt['patterns']} patterns, the estimate plus 10 %, {tgt['estimate_ms']} ms"
+        if not tgt["met"]:
+            choice += f"; no chain count up to {'compression.chains' if tgt.get('compression') else 'chains.max'} met it"
     if tgt.get("through") == "tap":  # access: jtag: the test is the SVF, through the TAP at TCK
         js = (replay or {}).get("jtag_scan") or {}
         if js.get("cycles") is None or not js.get("tck_ns"):
@@ -135,15 +139,13 @@ def test_time(db_: dict, replay: dict | None, vol: dict | None) -> tuple[str, st
         return ("passed" if ok else "failed",
                 f"{js['time_ms']} ms through the TAP at a {js['tck_ns']:g} ns TCK ({js['of']} patterns, "
                 f"{js['length']}-bit data register; target {tgt['target_ms']:g} ms; "
-                f"{tgt['chains']} chain(s) chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
-                f"{tgt['estimate_ms']} ms" + why + ")")
+                f"{choice})")
     if not vol:
         return None
     ok = vol["cycles"] * vol["period_ns"] * 1e-6 <= tgt["target_ms"]  # unrounded
     return ("passed" if ok else "failed",
             f"{vol['time_ms']} ms with {vol['chains']} chain(s) of up to {vol['shift_length']} "
-            f"(target {tgt['target_ms']:g} ms; chosen for {tgt['patterns']} patterns, the estimate plus 10 %, "
-            f"{tgt['estimate_ms']} ms" + why + ")")
+            f"(target {tgt['target_ms']:g} ms; {choice})")
 
 
 def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, atpg_log: str = "",
@@ -197,6 +199,9 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
     items.append(("test-mode timing (sift_timing)", st, det))
     # coverage
     atpg = db_.get("atpg")
+    # Earlier databases lack the selected attempt's limits. Only those fall back to the design defaults.
+    min_coverage = (atpg or {}).get("min_coverage", min_coverage)
+    min_transition = (atpg or {}).get("transition_min_coverage", min_transition)
     if not atpg:
         items.append(("stuck-at coverage", "omitted", "no ATPG in the run"))
     else:
@@ -205,7 +210,7 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
         m = UNOBSERVABLE.findall(atpg_log)
         k = int(m[-1]) if m else None
         q = atpg.get("quaigh_patterns", atpg["patterns"])
-        det = f"{cov['coverage_pct']} % ({cov['detected']} of {cov['faults']} faults), {q} patterns"
+        det = f"{display_pct(cov['coverage_pct'], min_coverage)} % ({cov['detected']} of {cov['faults']} faults), {q} patterns"
         if und and k == und:
             det += f"; {und} undetected, proven untestable in the test view" + (
                 " (with the codec)" if db_.get("compress") else "")
@@ -217,7 +222,7 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
         fr = atpg.get("faults")
         if fr:
             cl = fr["classes"]
-            det = (f"test coverage {fr['test_coverage_pct']} % of {fr['faults']} faults on cell pins, "
+            det = (f"test coverage {display_pct(fr['test_coverage_pct'], min_coverage)} % of {fr['faults']} faults on cell pins, "
                    f"{sum(cl[x] for x in UNTESTABLE)} untestable, {cl['undetected'] + cl['aborted']} missed, "
                    f"{atpg['patterns']} patterns" +
                    (f" (compacted from {fr['compaction']['before']})" if fr.get("compaction") else "") +
@@ -237,7 +242,7 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
             items.append(("transition coverage", "omitted", f"no transition patterns: {t['skipped']}"))
         else:
             cl = t["classes"]
-            det = (f"test coverage {t['test_coverage_pct']} % of {t['faults']} faults on cell pins, launch-on-capture "
+            det = (f"test coverage {display_pct(t['test_coverage_pct'], min_transition)} % of {t['faults']} faults on cell pins, launch-on-capture "
                    f"at {_f(t['period_ns'])} ns, {sum(cl[x] for x in TDF_EXCLUDED)} untestable or excluded, "
                    f"{cl['undetected'] + cl['aborted']} missed, {t['patterns']} patterns"
                    + (f"; {t['compression_lost']} of the missed faults lost to compression (testable without it)"
@@ -250,7 +255,9 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                 ok = t["test_coverage_pct"] >= float(min_transition)
                 items.append(("transition coverage", "passed" if ok else "failed", det + f"; minimum {min_transition} %"))
             tr = (replay or {}).get("transition")
-            if replay and not tr:
+            if replay and replay.get("transition_error"):
+                items.append(("transition replay", "failed", replay["transition_error"]))
+            elif replay and not tr:
                 items.append(("transition replay", "omitted", "not replayed"))
             elif tr:
                 ic = tr.get("icarus_sample") or {}
@@ -375,7 +382,7 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                      "(extensions.sift.atpg.faults)")
     elif atpg:
         notes.append("coverage: SiFT's test coverage counts both stuck-at values on every pin of every cell of the "
-                     "test view, and judges the minimum (extensions.sift.atpg.min_coverage); Quaigh's figure counts "
+                     "test view, and judges the selected ATPG attempt's minimum; Quaigh's figure counts "
                      "the faults of its own network for its own patterns, before compaction")
     sts = [s for _, s, _ in items]
     overall = ("failed" if "failed" in sts else "inconclusive" if "inconclusive" in sts

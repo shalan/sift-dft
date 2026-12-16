@@ -274,7 +274,7 @@ def sift_prep(ctx):
         sdb.save(ctx, sdb_)
         lines = "\n  ".join(f"[{f['rule']}] {f['what']}" + (f" ({f['fix']})" if f["fix"] else "") for f in errors[:20])
         raise RuntimeError(f"sift_prep: {len(errors)} DFT design-rule error(s):\n  {lines}")
-    if s["chains"].get("test_time_ms") or s["atpg"].get("estimate"):  # patterns hardly depend on chaining
+    if s["chains"].get("test_time_ms") is not None or s["atpg"].get("estimate"):
         sdb_["estimate"] = estimate_patterns(ctx, new, d.top, lib, sdb_)
         ctx.metrics.update(sift_patterns_estimate=sdb_["estimate"]["patterns"])
     out = ctx.path(f"{d.top}.sift.v")
@@ -540,7 +540,11 @@ def sift_stitch(ctx):
                        + [(x, "output") for x in pt["so"]])
     target = s["chains"].get("test_time_ms")
     choice = None
-    if target and not p.get("max_chains"):
+    if target is not None and p.get("max_chains"):
+        # A fixed variant bypasses the search, but must still meet the measured time limit.
+        choice = {"target_ms": float(target), "fixed": True, "chains": n,
+                  "through": "tap" if virtual else "ports"}
+    elif target is not None:
         est = (db_.get("estimate") or {}).get("patterns")
         if not est:
             raise ValueError("sift_stitch: chains.test_time_ms needs sift_prep's pattern estimate (run sift_prep "
