@@ -77,7 +77,7 @@ write_blif {blif}
 
 
 def atpg(ctx, g, order: list[str], holds: dict, masks: list[str], clocks: list[str], std: str, seed: int = 1,
-         timeout=None, names: dict | None = None, codec: dict | None = None):
+         timeout=None, names: dict | None = None, codec: dict | None = None, observations: dict | None = None):
     """The test view of ``g`` (scan flops ``order``), its BLIF and Quaigh's patterns:
     (cmap, blif, patterns file, Quaigh's log text, ATPG seconds). ``names``: file names under ctx.path (cut, blif,
     ys, yosys_log, yosys_out, patterns, log). ``codec``: scan compression, {"chains": traced chains, "pins": each
@@ -87,7 +87,7 @@ def atpg(ctx, g, order: list[str], holds: dict, masks: list[str], clocks: list[s
     bits the TAP fixes, which the pattern writers need."""
     n = {"cut": "sift_cut.v", "blif": "sift_cut.blif", "ys": "sift_cut.ys", "yosys_log": "sift_cut.yosys.log",
          "yosys_out": "sift_cut.yosys.out", "patterns": "quaigh.patterns", "log": "quaigh_atpg.log", **(names or {})}
-    text, cmap = build(g, order, holds, masks, edges=True, clocks=clocks)
+    text, cmap = build(g, order, holds, masks, edges=True, clocks=clocks, observations=observations)
     cut_v, blif, ys = ctx.path(n["cut"]), ctx.path(n["blif"]), ctx.path(n["ys"])
     if codec:
         from . import compress

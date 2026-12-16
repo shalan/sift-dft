@@ -34,6 +34,19 @@ def final_netlist(ctx) -> str:
     return path
 
 
+def tap_observations(db_: dict) -> dict[str, str] | None:
+    """Map each serially observed output bit to its boundary cell's core-side input.
+
+    Direct scan can compare every unmasked pad. With a TDI-fed codec only the
+    compactor feeds TDO, so no primary output is observable through the TAP.
+    """
+    if not access.virtual(db_):
+        return None
+    if db_.get("compress"):
+        return {}
+    return {c["bit"]: "sift_c_" + c["bit"] for c in db_["jtag"]["cells"] if c["dir"] == "output"}
+
+
 def at_speed_period(ctx, s: dict, clocks) -> float:
     """The launch-to-capture period: extensions.sift.at_speed.period, else the clock's period in the design's
     SDC (the shortest, if several)."""
@@ -124,11 +137,10 @@ def sift_atpg(ctx):
         if db_["compress"].get("tdi_fed"):  # through the TAP: the inputs' boundary cells hold the load's last bits
             codec["tdi"] = compress.tdi_bits(db_["jtag"]["cells"], compress.shifts(db_["chains"], codec["lfsr"]))
     masks = list(db_["constraints"].get("mask_outputs") or [])
-    if codec and codec.get("tdi") and access.virtual(db_):  # access: jtag: the compactor alone feeds TDO, so no
-        masks += [c["bit"] for c in db_["jtag"]["cells"] if c["dir"] == "output"]  # output is ever compared
     cmap, blif, tv, log, t_atpg = run_atpg(ctx, g, order, holds, masks,
                                            db_["constraints"].get("clocks") or [], liberty_files(ctx)[0],
-                                           int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"), codec=codec)
+                                           int(ctx.params.get("seed") or 1), s["atpg"].get("timeout"), codec=codec,
+                                           observations=tap_observations(db_))
     ins, outs = blif_ports(blif)
     resp = ctx.path("quaigh.responses")
     image = tools_image(ctx)

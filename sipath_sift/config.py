@@ -198,6 +198,9 @@ def settings(design) -> dict:
             raise ValueError(f"extensions.sift.constraints.hold.{k}: {v!r}, expected 0 or 1")
     if s["at_speed"]["mode"] == "occ" and s["access"] == "both":
         raise ValueError("extensions.sift.at_speed.mode: occ works with access: direct or jtag, not both, for now")
+    if s["enable"] and s["access"] == "jtag" and s["atpg"]["transition"] and s["at_speed"]["mode"] != "occ":
+        raise ValueError("JTAG-only transition patterns require at_speed.mode: occ for two capture pulses "
+                         "through SCAN_AS (or use direct scan access)")
     n_in = int(s["compression"]["chains"] or 0)
     if n_in:
         ports = int(s["chains"]["max"])

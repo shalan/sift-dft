@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from sipath.liberty import parse_function, variables
 
 from .jtag import SCAN_PREFIX as JTAG_SCAN
-from .netgraph import LOCKUP, Graph
+from .netgraph import CONSTS, LOCKUP, Graph
 from .compress import is_codec
 from .occ import is_occ
 
@@ -73,7 +73,7 @@ def _verilog_expr(tree, pin_ref) -> str:
 
 def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str], top: str = "sift_cut",
           sort_ports: bool = False, async_outputs: bool = False, latches: str = "transparent",
-          macros: str = "zero", edges: bool = False, clocks=()) -> tuple[str, CutMap]:
+          macros: str = "zero", edges: bool = False, clocks=(), observations: dict | None = None) -> tuple[str, CutMap]:
     """The cut netlist text and its map. ``ff_order``: the scan flip-flops (chain order); any other flip-flop (but
     one held in clear or preset, and the chains' JTAG lock-up latches) or black box is an error. A flip-flop behind clock gates keeps its state unless every gate's enable (or test
     enable) is on. ``latches``: "transparent" (test mode: each latch's enable must be constant-active with
@@ -86,7 +86,8 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
     that capture on the falling edge see the rising-edge flip-flops' new state. With both kinds the logic becomes
     a module ``<top>_phase`` instantiated twice, the second with the rising-edge flops' next state as their
     state; falling-edge flops take their next state from the second. ``clocks``: the clock ports, left out of
-    ``holds`` when tracing each flop's clock for its edge."""
+    ``holds`` when tracing each flop's clock for its edge. ``observations``, when provided, maps
+    observable output bits to the nets the tester samples. All other outputs are masked."""
     if edges and async_outputs:
         raise ValueError("edges and async_outputs do not go together")
     from .drc import clock_root, is_macro, propagate
@@ -301,13 +302,17 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
                 ports.append(("input", f"sift_pi_{k}"))
                 assigns.append(f"assign {nm.ref(b)} = sift_pi_{k};")
         elif p.direction == "output":
-            if any_match(b, masks) or any_match(p.name, masks):
+            if any_match(b, masks) or any_match(p.name, masks) or (observations is not None and b not in observations):
                 cmap.masked.append(b)
                 continue
+            # The TAP samples the core net before the boundary mux and pad buffers.
+            net = observations[b] if observations is not None else b
+            if observations is not None and g.net(net) not in CONSTS and not g.drivers.get(g.net(net)):
+                raise ValueError(f"cannot locate the boundary capture net {net} for {b}")
             k = len(cmap.po)
             cmap.po.append(b)
             ports.append(("output", f"sift_po_{k}"))
-            assigns.append(f"assign sift_po_{k} = {nm.ref(b)};")
+            assigns.append(f"assign sift_po_{k} = {nm.ref(net)};")
         elif not g.floating(b):  # an inout pad nothing uses is left out; one the logic uses is not supported
             raise ValueError(f"inout port {b}: not supported in this release")
     cmap.ff = list(ff_order)

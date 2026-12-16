@@ -353,9 +353,7 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
     # inputs straight to asynchronous set/reset: scan test holds them at the pin; through a cell's mux the
     # design rules would no longer see them as resets (and would gate them with test mode)
     _, resets, _, _ = drc.check(Graph(mod, lib), clocks, list(s["exclude"]), s["pins"]["se"], s["pins"]["tm"], {})
-    skip = {p.name for p in mod.ports if p.name in clocks or p.name in test or p.name in resets
-            or any_match(p.name, pats)}
-    skip |= {b for b in have if any_match(b, pats)} | bound
+    skip = jtag.exclusions(mod.ports, set(clocks) | test | set(resets) | bound, pats)
     ports = list(mod.ports)
     cells = jtag.plan(ports, skip, include=s["boundary_scan"].get("include"))
     scan = None

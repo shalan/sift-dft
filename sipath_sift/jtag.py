@@ -32,6 +32,13 @@ def _ident(name: str) -> str:
     return name if _SIMPLE.fullmatch(name) else "\\" + name + " "
 
 
+def exclusions(ports, controls: set[str], patterns) -> set[str]:
+    """Clock, reset and TAP mappings can name individual bits of a wider data bus."""
+    from .names import any_match
+    return {name for port in ports for name in (port.name, *port.bits())
+            if name in controls or any_match(name, patterns)}
+
+
 def plan(ports, exclude: set[str], order: str = "name", include=None) -> list[dict]:
     """The boundary register, TDI first: [{"cell": k, "bit", "port", "dir": input|output}]. ``ports``: the
     design's ports (name, direction, width, lsb); ``exclude``: port names (or bits) without a cell; ``include``:
@@ -252,7 +259,7 @@ def bsdl(top: str, ports, cells: list[dict], pins: dict, idcode: int, tck_hz: fl
         f"  attribute TAP_SCAN_IN of {pins['tdi']} : signal is true;",
         f"  attribute TAP_SCAN_MODE of {pins['tms']} : signal is true;",
         f"  attribute TAP_SCAN_OUT of {pins['tdo']} : signal is true;",
-        f"  attribute TAP_SCAN_CLOCK of {pins['tck']} : signal is ({tck_hz:.1e}, BOTH);",
+        f"  attribute TAP_SCAN_CLOCK of {pins['tck']} : signal is ({tck_hz:.12e}, BOTH);",
         f"  attribute TAP_SCAN_RESET of {pins['trst_n']} : signal is true;",
         f"  attribute INSTRUCTION_LENGTH of {ent} : entity is 4;",
         f'  attribute INSTRUCTION_OPCODE of {ent} : entity is "{ops_}";',
@@ -626,7 +633,7 @@ def svf(top: str, streams: dict, tck_period_ns: float = 100.0, title: str = "", 
          f"! {len(streams['tdi']) - 1} patterns, data register of {T} bits (boundary register then the chains)"]
     L += [f"! {c} must run free at {p:g} ns during the whole test (the on-chip clock control's launch and capture)"
           for c, p in (clocks or {}).items()]
-    L += [f"FREQUENCY {1e9 / tck_period_ns:.6g} HZ;", "TRST ON;", "TRST OFF;", "ENDIR IDLE;", "ENDDR IDLE;",
+    L += [f"FREQUENCY {1e9 / tck_period_ns:.13g} HZ;", "TRST ON;", "TRST OFF;", "ENDIR IDLE;", "ENDDR IDLE;",
           "STATE RESET;", "STATE IDLE;", f"SIR 4 TDI ({int(ir, 2):x});"]
     # SIR's TDI: bit 0 shifted first, as the TAP's instruction register takes it (SCAN_IR is written MSB first)
     for p, (ti, to) in enumerate(zip(streams["tdi"], streams["tdo"])):

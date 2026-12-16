@@ -465,6 +465,12 @@ need ports, so they read an *access view*: the netlist with each test net cut
 and made a port again. The JTAG self-test and the replay through the TAP run on
 the real netlist, which checks the hookup through the TAP pins alone.
 
+For JTAG-only stuck-at tests, ATPG observes each output at the core side of
+its boundary cell. An output without a cell is masked. With compression only
+the compactor reaches TDO. JTAG-only transition tests require on-chip clock
+control (`at_speed.mode: occ`) and replay through SCAN_AS. To supply the
+two pulses externally, use a design with direct scan access.
+
 **SVF.** `sift_replay` writes `patterns/<top>.svf`:
 
 - TRST, then the TAP to Run-Test/Idle;
