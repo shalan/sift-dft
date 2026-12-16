@@ -7,6 +7,8 @@ import os
 
 from sipath import registry
 
+from .faults import display_pct
+
 
 def section(run: dict) -> str | None:
     """The DFT section's Markdown for ``run`` (sipath's report data: ``chain``, ``workdir``), or None (no SiFT
@@ -39,8 +41,8 @@ def section(run: dict) -> str | None:
         cov = m.get("sift_test_coverage", m.get("sift_coverage"))
         if cov is None:
             return None
-        return (f"{m.get('sift_patterns', '?')} stuck-at patterns, test coverage {cov} % ({atpg[-1]['id']}); "
-                "not replayed (no sift_replay in the flow).")
+        return (f"{m.get('sift_patterns', '?')} stuck-at patterns, test coverage {display_pct(cov)} % "
+                f"({atpg[-1]['id']}); not replayed (no sift_replay in the flow).")
     return None
 
 

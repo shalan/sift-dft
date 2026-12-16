@@ -269,17 +269,20 @@ def abc_solver(ctx, d: str, conflicts: int, jobs: int, image=None):
 
 
 # --------------------------------------------------------------------------- structure
-def structural(fr: Frames, faults: list, where, held: dict, se: str | None, roles=None, which=()) -> dict:
-    """{fault index: (class, why)} for the faults of ``which`` structure alone settles; the others are left out."""
+def structural(fr: Frames, faults: list, where, held: dict, se: str | None, roles=None, which=(),
+               masked_nets=()) -> dict:
+    """{fault index: (class, why)} for the faults of ``which`` structure alone settles; the others are left out.
+    ``masked_nets``: outputs never compared, as for ``faults.classify``."""
     c = fr.c
     held_nets = {n for h in held for n in c.named(h)}
     ppi = frozenset(fr.next_of)  # unknown: frame 2 takes them from frame 1 (a decompressor's 0 holds in frame 1 only)
     k_all = F.constants(c, free=ppi)
     k_design = F.constants(c, free=held_nets | ppi)
-    obs_any = F.observable(c, None)
+    masked = {n for m in masked_nets for n in c.named(m)}
+    obs_any = F.observable(c, None, masked)
     obs_ff = F.observable(c, k_all, outs=fr.obs)
     obs_ff_design = F.observable(c, k_design, outs=fr.obs)
-    obs_out = F.observable(c, k_all)
+    obs_out = F.observable(c, k_all, masked)
     k_shift = obs_shift = None
     if se and c.named(se) and se in held:
         k_shift = F.constants(c, free=ppi, force={n: 1 - int(held[se]) for n in c.named(se)})
@@ -320,9 +323,9 @@ def _pattern(ins: list[str], vals: dict, rnd: random.Random) -> str:
 
 def generate(c: F.Circuit, ins: list[str], outs: list[str], held: dict, se: str | None, roles=None, solve=None,
              random_batches: int = 8, width: int = 1024, min_gain: float = 0.005, batch: int = 128, seed: int = 1,
-             compaction: bool = True, log=None) -> dict:
+             compaction: bool = True, log=None, masked_nets=()) -> dict:
     """Transition patterns for the test view ``c`` and every fault's class. ``ins``/``outs``: the pattern and
-    response bit order; ``held``/``se``/``roles`` as for ``faults.classify``; ``solve``: a SAT solver of
+    response bit order; ``held``/``se``/``roles``/``masked_nets`` as for ``faults.classify``; ``solve``: a SAT solver of
     two-frame miters (``abc_solver``; None: random patterns only, the faults left over ``aborted``)."""
     say = log or (lambda *_: None)
     t0 = time.time()
@@ -347,7 +350,7 @@ def generate(c: F.Circuit, ins: list[str], outs: list[str], held: dict, se: str 
         if len(hit) < min_gain * len(faults):
             break
     # 2. structure settles some of the rest; SAT the others
-    cls: dict[int, tuple] = structural(fr, faults, where, held, se, roles, sorted(alive))
+    cls: dict[int, tuple] = structural(fr, faults, where, held, se, roles, sorted(alive), masked_nets)
     todo = [k for k in sorted(alive) if k not in cls]
     say(f"structure: {len(cls)} classified, {len(todo)} for SAT")
     bad_patterns = 0
@@ -491,7 +494,7 @@ def run(ctx, lib, g, chain_cells, cmap, se: str, ins: list[str], outs: list[str]
                        jobs, image)
     res = generate(c, ins, outs, held, se, roles=F.net_roles(g, chain_cells, held, clocks), solve=solve,
                    random_batches=int(settings.get("transition_random") or 0), seed=1,
-                   compaction=bool(settings.get("compact", True)), log=say)
+                   compaction=bool(settings.get("compact", True)), log=say, masked_nets=cmap.uncompared)
     if codec:
         for f in res["list"]:
             if f["site"] in pin_side and f["class"] != "detected":

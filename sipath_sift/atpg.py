@@ -168,7 +168,7 @@ def sift_atpg(ctx):
                                                              else []), db_["ports"]["so"]) if codec else set())
     if s["atpg"].get("faults", True) and pats:
         t0 = time.time()
-        fr = faults.grade(ctx, lib, g, order, cmap.held, db_["ports"]["se"], cmap.masked, ins, pats,
+        fr = faults.grade(ctx, lib, g, order, cmap.held, db_["ports"]["se"], cmap.uncompared, ins, pats,
                           clocks=db_["constraints"].get("clocks") or [], image=image,
                           conflicts=int(s["atpg"].get("sat_conflicts") or 100000),
                           compaction=bool(s["atpg"].get("compact", True)),

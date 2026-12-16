@@ -497,6 +497,12 @@ class TestModeSdc(unittest.TestCase):
                                                            {"name": "slow", "period": 25.0, "ports": ["slow"]}])
         self.assertEqual(testsdc.design_clocks("# create_clock -name old -period 50 [get_ports clk]\n" + self.SDC),
                          testsdc.design_clocks(self.SDC))  # a commented-out clock is not one
+        for stmt in ("if {1} {create_clock [get_ports clk] -name core -period 10}",
+                     "create_clock [get_ports clk] -name core -period 10"):
+            self.assertEqual(testsdc.design_clocks(stmt), [{"name": "core", "period": 10.0, "ports": ["clk"]}])
+        braced = testsdc.retime_capture("if {1} {create_clock [get_ports clk] -period 10}", ["clk"], 2.0)
+        self.assertIn("-period 2.0}", braced)
+        self.assertEqual(testsdc.design_clocks("create_clock -name core -period 10*$k [get_ports clk]"), [])
 
     def test_shift(self):
         text, period = testsdc.shift(self.DB, ["clk", "rst_n", "a", "scan_en", "scan_in_0"], ["y", "scan_out_0"],
@@ -528,12 +534,20 @@ class TestModeSdc(unittest.TestCase):
         self.assertIn("create_clock -period 25 [get_ports {slow}]", text)
         self.assertIn("set_output_delay 0.4 -clock core", text)
         self.assertIn("set_clock_uncertainty 0.1", text)
-        occ = dict(self.DB, occ={"domains": [{"clock": "clk"}], "at_speed": "fast"})
+        occ = dict(self.DB, occ={"domains": [{"clock": "clk"}], "at_speed": "fast", "slow": "shift_clk"})
         self.assertIn("-period 2.0", testsdc.capture(occ, self.SDC, 0.2, 2.0))
         for sdc in [self.SDC.replace("10.0", "$period"), self.SDC + self.SDC,
                     self.SDC.replace("10.0", "10.0 -waveform {0 5}"), self.SDC.replace("clk]", "other]")]:
             with self.assertRaisesRegex(ValueError, "at_speed.period"):
                 testsdc.capture(self.DB, sdc, 0.2, 2.0)
+
+    def test_short_at_speed_period_leaves_the_ports_out(self):
+        ins, outs = ["clk", "slow", "a", "scan_in_0"], ["y", "scan_out_0"]
+        text = testsdc.capture(self.DB, self.SDC, 0.2, 2.0, ins, outs)
+        self.assertIn("set_false_path -setup -from [get_ports {a scan_in_0}]", text)  # no clock port
+        self.assertIn("set_false_path -setup -to [get_ports {scan_out_0 y}]", text)
+        for period in (None, 10.0, 12.0):  # the design's own period or a slower one: every path
+            self.assertNotIn("false_path", testsdc.capture(self.DB, self.SDC, 0.2, period, ins, outs))
 
     def test_shift_keeps_the_port_environment(self):
         sdc = self.SDC + "set_load 0.02 [all_outputs]\n  set_driving_cell -lib_cell buf_2 [all_inputs]\nset_max_fanout 8 [current_design]\nset_input_delay 2 -clock core [get_ports a]\n"
@@ -832,7 +846,15 @@ class BoundaryScan(unittest.TestCase):
 endmodule"""
         g = Graph(parse_verilog(text, "top"), lib())
         view, m = cut.build(g, [], {}, [], observations=tap_observations(db))
-        self.assertEqual((m.po, m.masked), (["q"], ["y"]))
+        self.assertEqual((m.po, m.masked, m.pads), (["q"], ["y"], ["q"]))
+        # the pad buffer's faults are out of the TAP's reach, not dead logic
+        c = faults.Circuit(view, lib())
+        res = faults.classify(c, c.inputs, ["0", "1"], {}, m.uncompared)
+        self.assertEqual({f["site"]: f["class"] for f in res["list"]},
+                         {"core": "detected", "pad": "blocked", "other": "blocked"})
+        tdf = faults_tdf.generate(c, c.inputs, c.outputs, {}, None, masked_nets=m.uncompared)
+        self.assertEqual({f["class"] for f in tdf["list"]}, {"blocked"})
+        self.assertEqual(cut.build(g, [], {}, [])[1].uncompared, [])
         self.assertIn("assign sift_po_0 = sift_c_q;", view)
         self.assertEqual(cut.build(g, [], {}, ["q"], observations=tap_observations(db))[1].po, [])
         self.assertEqual(tap_observations(dict(db, compress={"tdi_fed": True})), {})
@@ -2263,8 +2285,8 @@ class SipathVerdict(unittest.TestCase):  # sipath #219: SiFT's results as checks
         self.assertIn("[sift_replay/0/sift_report.md](sift_replay/0/sift_report.md)", s)
         self.assertIsNone(runreport.section({"chain": [{"id": "synth.0", "step": "synth"}]}))
         s = runreport.section({"chain": [{"id": "sift_atpg.0", "step": "sift_atpg",
-                                          "metrics": {"sift_patterns": 36, "sift_test_coverage": 98.58}}]})
-        self.assertIn("36 stuck-at patterns, test coverage 98.58 %", s)
+                                          "metrics": {"sift_patterns": 36, "sift_test_coverage": 100 * 69 / 70}}]})
+        self.assertIn("36 stuck-at patterns, test coverage 98.57 %", s)
 
 
 class Reference(unittest.TestCase):
@@ -2286,7 +2308,7 @@ endmodule
 """, lib())
         res = faults.classify(c, c.inputs, ["00", "01", "10", "11"], {}, masked_nets=["mo"])
         got = {(f["pin"], f["stuck"]): (f["class"], f["why"]) for f in res["list"] if f["site"] == "b"}
-        self.assertEqual(set(got.values()), {("blocked", "it reaches only masked outputs")})
+        self.assertEqual(set(got.values()), {("blocked", "it reaches only outputs that are not compared")})
 
     def test_bits_the_tap_fixes_are_held(self):  # a scan-in bit fixed by the TAP blocks a fault; the design does not
         from sipath_sift import compress, faults
