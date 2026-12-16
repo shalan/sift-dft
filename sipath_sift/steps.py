@@ -578,7 +578,10 @@ def sift_stitch(ctx):
         from sipath.synth import dont_use
         ops.write_verilog(ctx.session, vpath)
         g = Graph.read(vpath, ctx.design.top, library(ctx))
-        plan, bad = lockup_plan(g, trace_all(g, db_)[0], db_, dont_use(ctx.pdk, ctx.design))
+        # The codec has not been inserted yet. The external pins are still disconnected.
+        ports_now = {"si": temp_si, "so": temp_so} if n_comp else db_["ports"]
+        chains = chains_for_lockups(g, db_, ports_now)
+        plan, bad = lockup_plan(g, chains, db_, dont_use(ctx.pdk, ctx.design))
         if bad:
             raise RuntimeError("sift_stitch: " + "; ".join(bad[:5]))
         lockups = ops.insert_lockups(ctx.session, plan)
@@ -640,6 +643,9 @@ def sift_stitch(ctx):
         codec["chain_pins"] = [codec["pin_of"][ch["si"]] for ch in chains]
         if codec.get("lfsr"):  # the phase shifter's taps, in chain order too
             codec["lfsr"]["chain_taps"] = [codec["lfsr"]["taps_of"][ch["si"]] for ch in chains]
+            vals = shift_values(g, db_)
+            codec["lfsr"]["falling_heads"] = [k for k, ch in enumerate(chains)
+                                               if flop_clock(g, ch["cells"][0], vals)["trailing"]]
     db_["chains"] = chains
     db_["stitch"] = {"max_chains": n, "max_length": max_length, "clock_mixing": mixing, "rebalance": rebalance,
                      "unused_ports": problems["unused"], "tied": tied, "lockups": lockups,
@@ -769,10 +775,7 @@ def jtag_hookup(ctx, db_: dict, vpath: str, pairs: list[dict] | None = None, cel
             raise RuntimeError("sift_stitch: " + "; ".join(problems["errors"][:5]))
         pairs = [{"si": ch["si"], "so": ch["so"]} for ch in chains]
         cells = [x for ch in chains for x in ch["cells"]]
-    clocks = set(db_["constraints"].get("clocks") or [])
-    holds = {p: v for p, v in (db_["constraints"].get("hold") or {}).items() if p not in clocks}
-    holds[db_["ports"]["se"]] = 1
-    vals = drc.propagate(g, holds)
+    vals = shift_values(g, db_)
     falling = [x for x in cells or [] if flop_clock(g, x, vals)["trailing"]]
     if falling:
         mode = config.settings(ctx.design)["access"]
@@ -826,6 +829,29 @@ def flop_clock(g: Graph, inst: str, vals: dict) -> dict:
             "pin_fall": neg}
 
 
+def shift_values(g: Graph, db_: dict) -> dict:
+    """Test holds during shift, leaving the clock sources free to toggle."""
+    clocks = set(db_["constraints"].get("clocks") or [])
+    holds = {p: v for p, v in (db_["constraints"].get("hold") or {}).items() if p not in clocks}
+    holds[db_["ports"]["se"]] = 1
+    return drc.propagate(g, holds)
+
+
+def chains_for_lockups(g: Graph, db_: dict, ports: dict) -> list[dict]:
+    """Trace the actual stitched endpoints before the TAP or codec is connected."""
+    chains, problems = trace_all(g, db_, ports=ports)
+    if problems["errors"]:
+        raise RuntimeError("sift_stitch: " + "; ".join(problems["errors"][:5]))
+    traced = [name for ch in chains for name in ch["cells"]]
+    excluded = set(db_.get("scan_cells", {}).get("excluded", []))
+    wanted = {i.name for i in g.mod.instances if i.name not in excluded
+              and (c := g.lib.get(i.cell)) and c.scan_pins}
+    if set(traced) != wanted or len(traced) != len(wanted):
+        raise RuntimeError(f"sift_stitch: incomplete or duplicate scan chains before lockup insertion "
+                           f"({len(traced)} links for {len(wanted)} cells, missing {sorted(wanted - set(traced))[:5]})")
+    return chains
+
+
 def lockup_plan(g: Graph, chains: list[dict], db_: dict, avoid=()) -> tuple[list[dict], list[str]]:
     """Lockup latches for chains that cross clock sources, and the links that cannot shift: a rising-edge flop
     feeding a falling-edge one loses a bit on every shift pulse (the falling edge sees the new value). Between two
@@ -833,10 +859,7 @@ def lockup_plan(g: Graph, chains: list[dict], db_: dict, avoid=()) -> tuple[list
     closes on the launching flop's edge (on the net at its clock pin) and opens half a cycle later gives the next
     flop the old value whatever the skew; it adds no shift cycle. A falling-edge flop feeding a rising-edge one
     launches half a cycle before the capture already, and a latch there would race the capture as it reopens."""
-    clocks = set(db_["constraints"].get("clocks") or [])
-    holds = {p: v for p, v in (db_["constraints"].get("hold") or {}).items() if p not in clocks}
-    holds[db_["ports"]["se"]] = 1
-    vals = drc.propagate(g, holds)
+    vals = shift_values(g, db_)
     items, bad, latches = [], [], {}
     for ch in chains:
         info = [flop_clock(g, x, vals) for x in ch["cells"]]
@@ -958,9 +981,9 @@ def tree_fanout(g: Graph, port: str) -> int:
     return worst
 
 
-def trace_all(g: Graph, db_: dict) -> tuple[list[dict], dict]:
+def trace_all(g: Graph, db_: dict, *, ports: dict | None = None) -> tuple[list[dict], dict]:
     """Every chain traced from its scan-in port; ports with nothing attached are reported as unused."""
-    ports = db_.get("compress") or db_["ports"]  # compression: the internal chains' ports of the codec view
+    ports = ports or db_.get("compress") or db_["ports"]
     so = set(ports["so"])
     chains, errors, unused = [], [], []
     hook = (db_.get("stitch") or {}).get("jtag_scan") or {}

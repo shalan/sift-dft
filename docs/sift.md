@@ -223,8 +223,10 @@ between them and the `chains.max` scan pins:
     `compression.lfsr_bits` stages (default 24; a primitive polynomial, so it
     runs through every nonzero state). Pin `k` is XORed into stage
     `round(k × bits / chains.max)`. A phase shifter feeds each chain the XOR of
-    three stages, a different three for each chain. The LFSR runs on the scan
-    clock, and every stage's D is ANDed with scan enable: capture clears it, so
+    three stages, a different three for each chain. The LFSR advances on the
+    rising edge. A rising-edge chain head samples the old state and a falling-edge
+    head samples the updated state. Every stage's D is ANDed with scan enable.
+    Capture clears the register, so
     every load starts from 0 and depends only on that load's pin bits. A load
     takes `compression.warmup` more shifts than the longest chain (default
     `lfsr_bits / (1.5 × chains.max)`, rounded up: 8 for 24 bits on 2 pins), so

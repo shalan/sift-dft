@@ -347,6 +347,12 @@ endmodule
         self.assertEqual(bad, [])
         # f0 (falling ca) -> f1 (rising ca): one clock; f1 (rising ca) -> f2 (rising cb): a latch closed while ca is high
         self.assertEqual([(i["from"], i["to"], i["master"], i["en"]) for i in items], [("f1", "f2", "LATN", "GN")])
+        # Before codec insertion only the temporary pins reach the internal chain.
+        external = dict(db_, ports={"se": "scan_en", "si": ["pin_in"], "so": ["pin_out"]})
+        internal = steps.chains_for_lockups(g, external, db_["ports"])
+        self.assertEqual(lockup_plan(g, internal, external), (items, []))
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            steps.chains_for_lockups(g, external, external["ports"])
         rev = two.replace("SDFR f0 (.CLK(can)", "SDFR f0 (.CLK(ca)").replace("SDFR f1 (.CLK(ca)", "SDFR f1 (.CLK(can)")
         g = Graph(parse_verilog(rev, "top"), lib())
         _, bad = lockup_plan(g, trace_all(g, db_)[0], db_)
@@ -1741,6 +1747,12 @@ class Compression(unittest.TestCase):
         plan1 = compress.lfsr_plan(8, 1, 4)
         self._hardware([0, 0, 0, 0], 1, {"plan": plan1, "taps": plan1["taps"], "warmup": 2})
 
+    def test_falling_lfsr_heads_and_short_chain_unloads(self):
+        from sipath_sift import compress
+        plan = compress.lfsr_plan(8, 2, 4)
+        plan.update(chain_taps=plan["taps"], warmup=4, falling_heads=[1, 3])
+        self._hardware(self.PINS, 2, compress.lfsr_of({"lfsr": plan}))
+
     def test_lfsr_polynomials_are_primitive(self):  # x^(2^n-1) = 1 and no smaller x^((2^n-1)/q), q prime
         from sipath_sift import compress
 
@@ -1840,6 +1852,9 @@ class Compression(unittest.TestCase):
                     for q, i in enumerate(lfsr["plan"]["inject"]):
                         nxt[i] ^= int(bits[q][t])
                     reg = nxt
+                    for j in lfsr["plan"].get("falling_heads", []):
+                        a, b, c = lfsr["taps"][j]
+                        heads[j] = reg[a] ^ reg[b] ^ reg[c]
                 else:
                     heads = [int(bits[q][t]) for q in pins]
                 for ch, s, h in zip(self.CHAINS, state, heads):
