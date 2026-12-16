@@ -81,8 +81,10 @@ def atpg(ctx, g, order: list[str], holds: dict, masks: list[str], clocks: list[s
     """The test view of ``g`` (scan flops ``order``), its BLIF and Quaigh's patterns:
     (cmap, blif, patterns file, Quaigh's log text, ATPG seconds). ``names``: file names under ctx.path (cut, blif,
     ys, yosys_log, yosys_out, patterns, log). ``codec``: scan compression, {"chains": traced chains, "pins": each
-    chain's scan pin, "m": scan pins}: the test view with the codec folded in (sipath_sift.compress.view); the
-    view without it is kept as ``<cut>.full.v`` (fault grading's second opinion on untestable faults)."""
+    chain's scan pin, "m": scan pins, "lfsr": the LFSR plan or None, "tdi": the boundary cells TDI also feeds
+    (access: jtag)}: the test view with the codec folded in (sipath_sift.compress.view); the view without it is kept
+    as ``<cut>.full.v`` (fault grading's second opinion on untestable faults). Sets ``codec["fixed"]``: the scan-in
+    bits the TAP fixes, which the pattern writers need."""
     n = {"cut": "sift_cut.v", "blif": "sift_cut.blif", "ys": "sift_cut.ys", "yosys_log": "sift_cut.yosys.log",
          "yosys_out": "sift_cut.yosys.out", "patterns": "quaigh.patterns", "log": "quaigh_atpg.log", **(names or {})}
     text, cmap = build(g, order, holds, masks, edges=True, clocks=clocks)

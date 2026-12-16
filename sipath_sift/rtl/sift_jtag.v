@@ -35,7 +35,7 @@ module sift_tap #(
     output wire bsr_shift,     // Shift-DR with the boundary register selected
     output wire bsr_capture,   // Capture-DR with the boundary register selected
     output wire bsr_update,    // Update-DR with the boundary register selected (cells update on tck falling)
-    output wire mode_out,      // EXTEST: output cells drive the pins from their update stage
+    output wire mode_out,      // EXTEST, INTEST: output cells drive the pins from their update stage
     output wire mode_in,       // INTEST: input cells drive the core from their update stage
     output wire bsr_capture_in, // capture for input cells (not under SCAN)
     input  wire bsr_tdo,       // last cell of the boundary register
@@ -111,7 +111,7 @@ module sift_tap #(
     assign bsr_shift   = sel_bsr & (state == SHIFT_DR);
     assign bsr_capture = sel_bsr & (state == CAPTURE_DR);
     assign bsr_update  = sel_bsr & (state == UPDATE_DR);
-    assign mode_out    = (ir == I_EXTEST);
+    assign mode_out    = (ir == I_EXTEST) | (ir == I_INTEST);  // IEEE 1149.1: the cells drive the pins in both
     assign mode_in     = (ir == I_INTEST);
     assign bsr_capture_in = bsr_capture & ~scan_sel;
 

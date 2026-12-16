@@ -35,7 +35,8 @@ CONSTRAINTS = {
     "mask_outputs": F("list[str]", "outputs never compared (name patterns)"),
 }
 ATPG = {
-    "min_coverage": F("number", "fail sift_atpg below this test coverage (%)"),
+    "min_coverage": F("number", "the least stuck-at test coverage (%): below it the required check "
+                      "sift_test_coverage fails the run"),
     "timeout": F("number", "Quaigh time limit (s); default the run's tool timeout"),
     "estimate": F("bool", "estimate the pattern count in sift_prep (Quaigh on the prepared netlist, every flop "
                   "scanned), so sift_least_test_time can rank sift_stitch variants; always on with "
@@ -51,7 +52,8 @@ ATPG = {
     "transition": F("bool", "also make launch-on-capture transition-fault patterns (patterns_tdf.json, "
                     "sift_faults_tdf.json; two clock pulses at the functional period after each load, see at_speed); "
                     "default false"),
-    "transition_min_coverage": F("number", "fail sift_atpg below this transition test coverage (%)"),
+    "transition_min_coverage": F("number", "the least transition test coverage (%): below it the required check "
+                                 "sift_tdf_coverage fails the run"),
     "transition_random": F("int", "at most this many batches of 1,024 random transition patterns before SAT; "
                            "default 8"),
     "transition_sat_conflicts": F("int", "ABC's conflict limit per transition fault; default 10000"),
@@ -163,6 +165,8 @@ registry.register_extension("sift", FIELDS)
 def _merge(base, over):
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
+        if v is None:  # null: the default (sipath's schema accepts null for any key)
+            continue
         if isinstance(v, dict) and isinstance(out.get(k), dict):
             out[k] = _merge(out[k], v)
         else:
@@ -170,19 +174,24 @@ def _merge(base, over):
     return out
 
 
+def parse_idcode(v, where: str) -> int:
+    """An IDCODE in hex: 32 bits with bit 0 set (IEEE 1149.1)."""
+    try:
+        code = int(str(v), 16)
+    except ValueError:
+        raise ValueError(f"{where}: {v!r} is not hex") from None
+    if not 0 < code < 1 << 32 or not code & 1:
+        raise ValueError(f"{where}: {v!r}: 32 bits with bit 0 set (IEEE 1149.1)")
+    return code
+
+
 def settings(design) -> dict:
     """The design's ``extensions.sift`` over the defaults; refuses what this release does not do."""
     s = _merge(DEFAULTS, (getattr(design, "extensions", None) or {}).get("sift") or {})
     if s["access"] in ("both", "jtag") and not s["boundary_scan"]["enable"]:
         raise ValueError(f"extensions.sift.access: {s['access']} needs the TAP: set boundary_scan.enable")
-    try:
-        idc = int(str(s["tap"]["idcode"]), 16)
-    except ValueError:
-        raise ValueError(f"extensions.sift.tap.idcode: {s['tap']['idcode']!r} is not hex") from None
-    if not 0 < idc < 1 << 32 or not idc & 1:
-        raise ValueError(f"extensions.sift.tap.idcode: {s['tap']['idcode']!r}: 32 bits with bit 0 set (IEEE 1149.1)")
-    s["tap"]["idcode_int"] = idc
-    if int(s["chains"]["max"] or 1) < 1:
+    s["tap"]["idcode_int"] = parse_idcode(s["tap"]["idcode"], "extensions.sift.tap.idcode")
+    if int(s["chains"]["max"]) < 1:
         raise ValueError("extensions.sift.chains.max must be at least 1")
     for k, v in (s["constraints"]["hold"] or {}).items():
         if v not in (0, 1):
@@ -191,7 +200,7 @@ def settings(design) -> dict:
         raise ValueError("extensions.sift.at_speed.mode: occ works with access: direct or jtag, not both, for now")
     n_in = int(s["compression"]["chains"] or 0)
     if n_in:
-        ports = int(s["chains"]["max"] or 1)
+        ports = int(s["chains"]["max"])
         if n_in <= ports:
             raise ValueError(f"extensions.sift.compression.chains: {n_in} internal chains behind {ports} scan pin(s) "
                              "(chains.max) is no compression: use more chains than pins")

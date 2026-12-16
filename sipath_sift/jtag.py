@@ -274,7 +274,7 @@ def testbench(top: str, ports, cells: list[dict], pins: dict, idcode: int, holds
               period: float = 100.0, seed: int = 1, probe=None) -> str:
     """A self-checking testbench (module sift_jtag_tb, instance sift_dut) that drives only the JTAG pins and the
     design's inputs: IDCODE after reset, the instruction capture value, BYPASS, SAMPLE (inputs and outputs
-    captured), PRELOAD then EXTEST (outputs driven from the cells), INTEST (inputs isolated from the core).
+    captured), PRELOAD then EXTEST (outputs driven from the cells), INTEST (the core's inputs and the output pins from the cells).
     ``holds``: inputs kept at a value (clocks 0, resets inactive). ``probe(bit)``: whether the core-side net
     sift_c_<bit> exists in the netlist (the INTEST check reads it; default every one). Prints SIFT_JTAG_FAIL
     lines and SIFT_JTAG_RESULT checks=<n> failed=<n>."""
@@ -283,7 +283,6 @@ def testbench(top: str, ports, cells: list[dict], pins: dict, idcode: int, holds
     n = len(cells)
     (tck, tms, tdi, tdo, trst), pin_lines, names, bound, pin_init = _tb_pins(pins, ports)
     ins = [b for p in ports if p.direction == "input" for b in p.bits() if b not in bound]
-    outs = [b for p in ports if p.direction == "output" for b in p.bits() if b not in bound]
     free = [b for b in ins if b not in holds]
     h = period / 2
     L = []
@@ -376,6 +375,9 @@ def testbench(top: str, ports, cells: list[dict], pins: dict, idcode: int, holds
         for c in cin:
             L.append(f"    sift_check(\"INTEST drives the core's {c['bit']}\", "
                      f"sift_dut.{_ref(c['bit'], 'sift_c_')} === 1'b{pre2[c['cell']]});")
+        for c in cells:  # and the output pins stay with the cells, not the core
+            if c["dir"] == "output":
+                L.append(f"    sift_check(\"INTEST holds {c['bit']}\", {_ref(c['bit'])} === 1'b{pre2[c['cell']]});")
     L.append("    sift_shift_ir(4'b1111, sift_ir_out);")
     L.append("    $display(\"SIFT_JTAG_RESULT checks=%0d failed=%0d\", sift_checks, sift_failed);")
     L.append("    $finish;")
@@ -426,7 +428,7 @@ def synth_script(top: str, std: str, dont_use: list[str], tie_hi, tie_lo, files:
                         ties=f"hilomap -singleton {' '.join(ties)}" if ties else "", **files)
 
 
-def merge(core_mod, wrap_mod, pins: dict):
+def merge(core_mod, wrap_mod):
     """One flat module: ``wrap_mod`` (the synthesized wrapper, its core instance ``sift_core``) with the core's
     instances in place of that instance. The core's port nets become the nets ``sift_core`` connects; every other
     core net keeps its name. Returns the merged Module (named as the core)."""
@@ -506,12 +508,13 @@ def test_mode_or(mod, lib, tm: str, avoid) -> dict:
 
 
 # ------------------------------------------------------------------ the chains through JTAG: SVF
-def scan_streams(mdl, cells: list[dict], ports, outputs: bool = True) -> dict:
+def scan_streams(mdl, cells: list[dict], outputs: bool = True) -> dict:
     """The SCAN data register's bit streams for each pattern of the pattern model ``mdl`` (sipath_sift.patterns):
     the register is the boundary cells (0 next to TDI) then chain 0 ... chain K-1 (TAP order = ``mdl.chains``).
-    Returns {"length", "tdi": [str per pattern], "tdo": [str per pattern + 1], "mask": [...]}: character t is the
-    bit shifted in (or out) at shift t, first shifted first. ``tdo[p]`` / ``mask[p]`` belong to the shift that loads
-    pattern p and unloads pattern p - 1 (all masked for p = 0); the last one unloads only. ``outputs`` False: the
+    Returns {"length", "tdi": [str per pattern + 1], "tdo": [str per pattern + 1]} (with compression also
+    "tdo_end": each unload as if zeros load next, for a run's last SDR): character t is the bit shifted in (or out)
+    at shift t, first shifted first, X where nothing is compared. ``tdo[p]`` belongs to the shift that loads pattern
+    p and unloads pattern p - 1 (all X for p = 0); the last one unloads only. ``outputs`` False: the
     output cells are not compared (SCAN_AS: they capture after the two pulses, and transition patterns do not
     observe outputs)."""
     pis = {b: k for k, b in enumerate(mdl.pi)}
@@ -552,18 +555,31 @@ def scan_streams(mdl, cells: list[dict], ports, outputs: bool = True) -> dict:
             end.append(pt.get("unload_end", pt["unload"])[0])
         tdi.append("0" * T)  # tdo_end: each unload as if zeros load next (a run's last SDR; the codec's chains show
         return {"length": T, "tdi": tdi, "tdo": tdo, "tdo_end": end}  # the next load before the end of a load)
+    # A chain with an odd number of inverting links inverts every bit that passes through it: a bit for chain k
+    # passes chains 0..k-1 on the way in, and chains k+1..K-1 (the boundary cells' bits: every chain) on the way out.
+    # Each chain's own load and unload already allow for its inversions.
+    par = [len(ch.get("inverted") or []) % 2 for ch in mdl.chains]
+    before = [sum(par[:k]) % 2 for k in range(len(par))]
+    after = [sum(par[k + 1:]) % 2 for k in range(len(par))]
+    flip = str.maketrans("01", "10")
     tdi, tdo = [], []
     for pt in mdl.patterns:
-        s = "".join(ld[len(ld) - ch["length"]:] for ld, ch in reversed(list(zip(pt["load"], mdl.chains))))
+        s = "".join(_inv(ld[len(ld) - ch["length"]:], before[k], flip)
+                    for k, (ld, ch) in reversed(list(enumerate(zip(pt["load"], mdl.chains)))))
         tdi.append((s + bsr_in(pt)).replace("X", "0"))
     tdi.append("0" * T)
     tdo.append("X" * T)
     for pt in mdl.patterns:
-        s = "".join(ul[:ch["length"]] for ul, ch in reversed(list(zip(pt["unload"], mdl.chains))))
-        tdo.append(s + bsr_out(pt))
+        s = "".join(_inv(ul[:ch["length"]], after[k], flip)
+                    for k, (ul, ch) in reversed(list(enumerate(zip(pt["unload"], mdl.chains)))))
+        tdo.append(s + _inv(bsr_out(pt), sum(par) % 2, flip))
     for v in tdi + tdo:
         assert len(v) == T, (len(v), T)
     return {"length": T, "tdi": tdi, "tdo": tdo}
+
+
+def _inv(bits: str, odd: int, flip) -> str:
+    return bits.translate(flip) if odd else bits
 
 
 def at_speed_window_ns(tck_ns: float, fast_ns: float, settle: int) -> float:
@@ -590,9 +606,10 @@ def _hex(bits: str, care: bool = False) -> str:
 
 def tap_cycles(patterns: int, length: int, idle: int = 0) -> int:
     """TCK cycles to apply ``patterns`` through a ``length``-bit data register as the SVF does: per SDR (one per
-    pattern, and one to unload the last) the walk from Run-Test/Idle to Shift-DR and back, ``length`` shifts and
-    ``idle`` cycles in Run-Test/Idle; and the reset and instruction load before them."""
-    return (patterns + 1) * (length + 5 + idle) + 20
+    pattern, and one to unload the last) the walk from Run-Test/Idle to Shift-DR and back and ``length`` shifts;
+    ``idle`` cycles in Run-Test/Idle between SDRs (none after the last); and the reset and instruction load before
+    them."""
+    return (patterns + 1) * (length + 5) + patterns * idle + 20
 
 
 def svf(top: str, streams: dict, tck_period_ns: float = 100.0, title: str = "", ir: str = SCAN_IR,

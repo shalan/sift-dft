@@ -338,7 +338,7 @@ The verdict table now checks the TAP too:
 | item | status | detail |
 |---|---|---|
 | design rules | passed | 3 test-mode fixes: test mode, the slow clock and at-speed select come from the TAP |
-| boundary scan | passed | 73 of 73 JTAG self-test checks through the TAP pins (26 cells; IDCODE, BYPASS, SAMPLE, PRELOAD, EXTEST, INTEST) |
+| boundary scan | passed | 82 of 82 JTAG self-test checks through the TAP pins (26 cells; IDCODE, BYPASS, SAMPLE, PRELOAD, EXTEST, INTEST) |
 | patterns through JTAG | passed | 8 of 8 patterns (of 30) through the TAP's SCAN instruction; 54-bit data register; the SVF takes 0.185 ms |
 | transition patterns through JTAG | passed | 8 of 8 patterns (of 56) through SCAN_AS, `clk` at 10 ns running free; the SVF takes 0.338 ms |
 

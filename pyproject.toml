@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]  # license = "<SPDX>" (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,7 +9,7 @@ description = "SiFT: design-for-test (scan, ATPG, pattern replay) for the sipath
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = ["sipath"]
+dependencies = ["sipath", "pyyaml>=6"]
 
 [project.entry-points."sipath.plugins"]
 sift = "sipath_sift"

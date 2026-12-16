@@ -1,7 +1,7 @@
 # picorv32 with SiFT: the comparison point is difetto's picorv32 run
 # (98.52 % stuck-at, 2,447 patterns, one 2,003-bit chain that included
-# boundary scan). SiFT has no boundary scan yet, so its chain holds the
-# core's own flip-flops only.
+# boundary scan). This flow has no boundary scan (SiFT's is in
+# gcd8_jtag_sift.yaml), so its chain holds the core's own flip-flops only.
 #   python3 -m sipath run examples/picorv32_sift.yaml runs/picorv32_sift   (from this repository's root)
 name: picorv32_sift
 top: picorv32

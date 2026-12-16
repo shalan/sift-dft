@@ -12,14 +12,16 @@ def masters(s) -> dict[str, str]:
     return dict(zip(items[0::2], items[1::2]))
 
 
-def set_dont_touch(s, names: list[str], on: bool) -> int:
-    """Set or clear dont_touch on the named instances; returns how many changed state."""
+def set_dont_touch(s, names: list[str], on: bool) -> list[str]:
+    """Set or clear dont_touch on the named instances; returns the names whose state changed (one already in
+    that state is left alone, so a caller can undo exactly what it did)."""
     if not names:
-        return 0
+        return []
     v = 1 if on else 0
-    return int(s.value(
-        f"set __n 0; set __b [ord::get_db_block]; foreach __x {qlist(names)} {{ set __i [$__b findInst $__x]; "
-        f"if {{$__i ne \"NULL\" && [$__i isDoNotTouch] != {v}}} {{ $__i setDoNotTouch {v}; incr __n }} }}; set __n"))
+    return tcl_parse(s.value(
+        f"set __n {{}}; set __b [ord::get_db_block]; foreach __x {qlist(names)} {{ set __i [$__b findInst $__x]; "
+        f"if {{$__i ne \"NULL\" && [$__i isDoNotTouch] != {v}}} {{ $__i setDoNotTouch {v}; lappend __n $__x }} }}; "
+        "set __n"))
 
 
 def scan_replace(s):
@@ -105,7 +107,7 @@ def jtag_hookup(s, chains: list[dict], tck: str, se: str, ret: str, mux: dict, l
     (``a1``) by the net ``sift_scan_sel``, in front of every pin on the scan-in port's net; an OR ``<prefix>se_or``
     of the scan-enable port and the net ``sift_scan_se`` in front of every pin on the scan-enable net; ``ret``'s input
     moved to the last chain's scan-out net. ``chains``: [{si, so}] in TAP order. Returns {muxes: [{inst, a0, x}],
-    latches, or}.
+    latches, or, net_se, added}; on the internal path (``internal``) {muxes: [], latches, buf, nets, net_se, added}.
 
     ``internal`` (access: jtag): the test ports to turn into internal nets (every scan port, used or not). Then no
     mux and no OR: each latch drives its scan-in net, a buffer ``<prefix>se_buf`` (``orc``: {master, a, x}) drives

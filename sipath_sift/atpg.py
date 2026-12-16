@@ -18,8 +18,7 @@ from sipath.params import Param
 from sipath.tools.run import run_tool
 
 from . import access, compress, config, db as sdb, faults, faults_tdf, testsdc
-from .quaigh import (COVERAGE, NETWORK, TOOLS_IMAGE, YOSYS, atpg as run_atpg,  # noqa: F401
-                     blif_ports, read_patterns, tools_image)
+from .quaigh import COVERAGE, NETWORK, atpg as run_atpg, blif_ports, read_patterns, tools_image
 from .netgraph import Graph
 from .steps import library, liberty_files
 
@@ -94,7 +93,7 @@ def coverage_check(what: str, pct: float, want, evidence: list[str]) -> dict:
 
 @registry.step("sift_atpg", tool=True, score="sift_done", requires={"scan_chains", "signoff"}, provides={"test_patterns"}, params=[
     Param("seed", "int", 1, "Quaigh's random seed"),
-    Param("min_coverage", "float", None, "fail below this test coverage in % (default extensions.sift.atpg)",
+    Param("min_coverage", "float", None, "the least test coverage in %: below it the run fails (default extensions.sift.atpg)",
           min=0, max=100),
 ])
 def sift_atpg(ctx):
@@ -214,7 +213,8 @@ def sift_atpg(ctx):
     ctx.metrics.update(sift_coverage=float(pct), sift_patterns=len(pats), sift_faults=int(tot),
                        sift_faults_detected=int(det), sift_atpg_s=round(t_atpg, 1),
                        sift_chain_max_length=max(lengths) if lengths else 0,
-                       sift_shift_cycles=(max(lengths) + 1) * len(pats) if lengths else 0)
+                       sift_shift_cycles=((compress.shifts(db_["chains"], codec["lfsr"]) if codec else max(lengths)) + 1)
+                       * len(pats) if lengths else 0)
     ctx.outputs.update(checkpoint=ppath, patterns=ppath)
     want = ctx.params.get("min_coverage")
     if want is None:

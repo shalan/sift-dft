@@ -1,7 +1,8 @@
 # sipath issues found while building SiFT
 
-Filed on 2026-12-10 as shalan/sipath#157 to shalan/sipath#161, shalan/sipath#190, shalan/sipath#194 and shalan/sipath#195 (all but shalan/sipath#190 fixed in sipath as of
-2026-12-11; each section says by which pull request). Items 9 to 12 filed on 2026-12-11 as shalan/sipath#219 to shalan/sipath#222.
+Filed on 2026-12-10 as shalan/sipath#157 to shalan/sipath#161, shalan/sipath#190, shalan/sipath#194 and
+shalan/sipath#195; items 9 to 12 on 2026-12-11 as shalan/sipath#219 to shalan/sipath#222. All twelve are fixed in
+sipath as of 2026-12-16; each section says by which pull request.
 
 Ordered by how much they cost a plugin author or a user today.
 
@@ -85,7 +86,7 @@ that caused it.
 
 ## 6. [#190](https://github.com/shalan/sipath/issues/190) An antenna diode pushes a net over max fanout after post-route repair
 
-**Status:** open.
+**Status:** fixed by [#234](https://github.com/shalan/sipath/pull/234).
 
 **Seen on:** picorv32 with SiFT's scan-enable buffering (placement shifts slightly).
 
@@ -123,6 +124,8 @@ instantiated cells are known.
 
 ## 9. [#219](https://github.com/shalan/sipath/issues/219) A plugin cannot add a section to the run report or a line to the verdict
 
+**Status:** fixed by [#238](https://github.com/shalan/sipath/pull/238).
+
 **Seen on:** SiFT's report (F6).
 
 **What happens:** `report.markdown` and `verdict.verify` know only sipath's own steps and signoff checks. A plugin
@@ -136,6 +139,8 @@ required, detail}}` read by `verify` along the chain), so a plugin's failed chec
 
 ## 10. [#220](https://github.com/shalan/sipath/issues/220) A re-run step with byte-identical outputs still makes every later step run again
 
+**Status:** fixed by [#236](https://github.com/shalan/sipath/pull/236).
+
 **Seen on:** picorv32 after a change to SiFT's report code: `sift_prep` ran again (its fingerprint changed), wrote
 exactly the same files, and placement, CTS, routing and signoff all ran again (about 25 minutes).
 
@@ -147,6 +152,8 @@ recorded children (their parent is equivalent), and note it in the run's stale l
 with identical outputs".
 
 ## 11. [#221](https://github.com/shalan/sipath/issues/221) `from . import x` makes a step depend on its whole package
+
+**Status:** fixed by [#239](https://github.com/shalan/sipath/pull/239).
 
 **Seen on:** SiFT, whose `__init__.py` imports every module to register the steps.
 
@@ -160,6 +167,8 @@ and read lazy imports from the AST whether or not the module is loaded yet. SiFT
 `__init__.py` loads the step modules by name, and it has no lazy imports of its own modules.
 
 ## 12. [#222](https://github.com/shalan/sipath/issues/222) A clock tree cannot start behind a clock mux unless the design names the net
+
+**Status:** fixed by [#227](https://github.com/shalan/sipath/pull/227).
 
 **Seen on:** SiFT with `access: both`, where each core clock goes through a mux (the functional clock or the
 TAP's gated TCK) before its flip-flops.

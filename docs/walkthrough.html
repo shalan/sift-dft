@@ -136,7 +136,7 @@ extensions:
 <p>The OpenFrame harness gives the design a strip on the east edge with 15 pads. The walk-through's core, <code>crc_core</code>, is a serial CRC-16 checker with a frame counter and a PWM output: 53 flip-flops, one clock, four inputs, four outputs. With the clock and the five JTAG pads that leaves no room for scan pins, so the design asks for JTAG-only access:</p>
 <pre>python3 -m sipath new crc_chip --template openframe_sift \
   --set core=crc_core --set chains=2 --set idcode=0x1234567f</pre>
-<p>The template writes the wrapper, the SDC and this design file. Two keys were added for at-speed test:</p>
+<p>The template writes the wrapper, the SDC and this design file. For at-speed test, <code>clock_nets</code> now starts at the clock control's output (the template's <code>sift_c_gpio_in[0]</code> becomes <code>sift_occ_gpio_in_0_</code>) and two keys were added:</p>
 <pre>clock_nets: ["sift_occ_gpio_in_0_", "gpio_in[9]"]
 extensions:
   sift:
@@ -178,7 +178,7 @@ extensions:
 <h2>Every pattern is one walk around the TAP</h2>
 <p>The tester owns only TCK, TMS, TDI and TDO. TMS moves the TAP's state machine; in Shift-DR each TCK moves one bit from TDI through the selected register to TDO. SiFT's private instruction SCAN puts the boundary cells and the chains in that path; SCAN_AS does the same and makes the capture at speed.</p>
 <p>One pattern costs the register's length plus five TCK cycles: three to reach Shift-DR from Run-Test/Idle, two to leave. Capture happens on the way in, in Capture-DR, so the response of one pattern shifts out while the next shifts in. A test of P patterns through a register of T bits takes</p>
-<pre>(P + 1) · (T + 5 + idle) + 20  TCK cycles</pre>
+<pre>(P + 1) · (T + 5) + P · idle + 20  TCK cycles</pre>
 <p>where <code>idle</code> is the Run-Test/Idle cycles SCAN_AS needs for its two fast pulses, and 20 cycles reset the TAP and load the instruction. The chain count does not appear: through the TAP, more chains do not shorten the test. Only compression does, since it shortens T.</p>
 <p id="tapnum"></p>
 </div>

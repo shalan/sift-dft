@@ -446,6 +446,8 @@ class TestModeSdc(unittest.TestCase):
     def test_design_clocks(self):
         self.assertEqual(testsdc.design_clocks(self.SDC), [{"name": "core", "period": 10.0, "ports": ["clk"]},
                                                            {"name": "slow", "period": 25.0, "ports": ["slow"]}])
+        self.assertEqual(testsdc.design_clocks("# create_clock -name old -period 50 [get_ports clk]\n" + self.SDC),
+                         testsdc.design_clocks(self.SDC))  # a commented-out clock is not one
 
     def test_shift(self):
         text, period = testsdc.shift(self.DB, ["clk", "rst_n", "a", "scan_en", "scan_in_0"], ["y", "scan_out_0"],
@@ -603,6 +605,7 @@ class TestTime(unittest.TestCase):
         # chain count: 10 patterns, 26 cells and 100 flops at a 100 ns TCK take (11 * 131 + 20) TCKs = 0.1461 ms
         from sipath_sift.jtag import tap_cycles
         self.assertEqual(tap_cycles(10, 126), 11 * 131 + 20)
+        self.assertEqual(tap_cycles(10, 126, 3), 11 * 131 + 10 * 3 + 20)  # RUNTEST between SDRs only
         tap = steps.tap_time(10, 26, 100, 100.0)
         self.assertAlmostEqual(tap(25), tap(100))
         self.assertAlmostEqual(tap(25), 0.1461)
@@ -761,7 +764,7 @@ class BoundaryScan(unittest.TestCase):
           top_core sift_core (.d(sift_c_d), .q(sift_c_q));
           MUX2 sift_jtag_1 (.A0(d), .A1(tck), .S(tck), .X(sift_c_d));
           BUF sift_jtag_2 (.A(sift_c_q), .X(q)); endmodule""", "top")
-        m = jtag.merge(core, wrap, self.PINS)
+        m = jtag.merge(core, wrap)
         conns = {i.name: i.conns for i in m.instances}
         self.assertEqual(conns["i1"]["A"], "sift_c_d")
         self.assertEqual(conns["b1"]["X"], "sift_c_q")
@@ -770,7 +773,7 @@ class BoundaryScan(unittest.TestCase):
         bad = parse_verilog("""module top (d, q); input d; output q; wire sift_jtag_n1;
           INV i1 (.A(d), .Y(sift_jtag_n1)); BUF b1 (.A(sift_jtag_n1), .X(q)); endmodule""", "top")
         with self.assertRaises(RuntimeError):
-            jtag.merge(bad, wrap, self.PINS)
+            jtag.merge(bad, wrap)
 
     def test_flop_held_in_reset_is_constant(self):
         text = SCANNED.replace("FILL fill_1 ();", "DFR tap (.CLK(tck), .D(a), .RESET_B(trst_n), .Q(tq));\n"
@@ -807,11 +810,24 @@ class JtagScan(unittest.TestCase):
 
     def test_streams(self):
         from sipath_sift import jtag
-        st = jtag.scan_streams(self.model(), self.CELLS, [])
+        st = jtag.scan_streams(self.model(), self.CELLS)
         # shifted first: chain 1 (nearest TDO), chain 0, then the boundary cells from the far end (cell 2 first)
         self.assertEqual(st["length"], 6)
         self.assertEqual(st["tdi"], ["110010", "001001", "000000"])
         self.assertEqual(st["tdo"], ["XXXXXX", "0111XX", "1000XX"])
+
+    def test_streams_through_inverting_chains(self):  # a chain with an odd inversion flips what passes through it
+        from sipath_sift import jtag
+        m = self.model()
+        m.chains[0]["inverted"] = [1]  # chain 0 inverts: chain 1's loads, the boundary cells' unloads
+        st = jtag.scan_streams(m, self.CELLS)
+        self.assertEqual(st["tdi"], ["010010", "101001", "000000"])
+        self.assertEqual(st["tdo"], ["XXXXXX", "0110XX", "1001XX"])
+        m = self.model()
+        m.chains[1]["inverted"] = [0, 1, 2]  # chain 1 inverts: chain 0's unloads, the boundary cells' unloads
+        st = jtag.scan_streams(m, self.CELLS)
+        self.assertEqual(st["tdi"], ["110010", "001001", "000000"])
+        self.assertEqual(st["tdo"], ["XXXXXX", "0000XX", "1111XX"])
 
     def test_streams_through_the_codec(self):  # TDI feeds the decompressor and the boundary register alike
         from types import SimpleNamespace
@@ -825,18 +841,18 @@ class JtagScan(unittest.TestCase):
                               patterns=[{"load": ["0110"], "pi": "01", "unload": ["1001"], "po": "1"},
                                         {"load": ["1101"], "pi": "10", "unload": ["0011"], "po": "0"}])
         mdl.patterns[0]["unload_end"] = ["1000"]  # as if zeros loaded next: a TAP run ending at pattern 0
-        st = jtag.scan_streams(mdl, self.CELLS, [])
+        st = jtag.scan_streams(mdl, self.CELLS)
         self.assertEqual(st, {"length": 4, "tdi": ["0110", "1101", "0000"], "tdo": ["XXXX", "1001", "0011"],
                               "tdo_end": ["XXXX", "1000", "0011"]})
         mdl.patterns[1]["pi"] = "11"  # the load does not set d[1]: refused
         with self.assertRaises(ValueError):
-            jtag.scan_streams(mdl, self.CELLS, [])
+            jtag.scan_streams(mdl, self.CELLS)
 
     def test_svf(self):
         from sipath_sift import jtag
         self.assertEqual(jtag._hex("110010"), "13")
         self.assertEqual(jtag._hex("0111XX", True), "0f")
-        v = jtag.svf("top", jtag.scan_streams(self.model(), self.CELLS, []))
+        v = jtag.svf("top", jtag.scan_streams(self.model(), self.CELLS))
         self.assertIn("SIR 4 TDI (4);", v)  # SCAN = 0100
         self.assertIn("SDR 6 TDI (13);\n", v)
         self.assertIn("SDR 6 TDI (24) TDO (0e) MASK (0f);", v)
@@ -852,7 +868,7 @@ class JtagScan(unittest.TestCase):
 
     def test_testbench(self):
         from sipath_sift import jtag
-        st = jtag.scan_streams(self.model(), self.CELLS, [])
+        st = jtag.scan_streams(self.model(), self.CELLS)
         tb = jtag.scan_testbench("top", BoundaryScan.PORTS, BoundaryScan.PINS, st, {}, 100, 0, None,
                                  [Port("scan_en", "input")])
         self.assertIn("reg scan_en;", tb)
@@ -943,7 +959,8 @@ endmodule
             fh.write(self.HOOKED)
         self.assertEqual(access.view(src, "top", lib(), {"ports": {}}, os.path.join(d, "a.v")), src)
         out = access.view(src, "top", lib(), db_, os.path.join(d, "a.v"))
-        self.assertIn("scan_out_0", open(out).read())
+        with open(out) as fh:
+            self.assertIn("scan_out_0", fh.read())
 
     def test_bound_pins_plan_bsdl(self):
         from sipath_sift import jtag
@@ -1005,7 +1022,8 @@ endmodule
         d = tempfile.mkdtemp()
         t.render(d, {"name": "of", "inputs": "2", "outputs": "3"})
         import yaml
-        y = yaml.safe_load(open(os.path.join(d, "design.yaml")))
+        with open(os.path.join(d, "design.yaml")) as fh:
+            y = yaml.safe_load(fh)
         s = config.settings(types.SimpleNamespace(extensions=y["extensions"]))
         self.assertEqual(s["access"], "jtag")
         self.assertEqual(s["tap"]["pins"]["tdo_oeb"], "gpio_oeb[10]")  # 1 + 2 + 3 + 4 JTAG inputs
@@ -1042,7 +1060,24 @@ class Settings(unittest.TestCase):
                          ("jtag", None, None))
         with self.assertRaises(ValueError):
             config.settings(types.SimpleNamespace(extensions={"sift": {"constraints": {"hold": {"x": 2}}}}))
+        with self.assertRaises(ValueError):  # 0 is not "the default 1"
+            config.settings(types.SimpleNamespace(extensions={"sift": {"chains": {"max": 0}}}))
 
+    def test_null_is_the_default(self):  # sipath's schema accepts null for any key
+        s = config.settings(types.SimpleNamespace(extensions={"sift": {
+            "exclude": None, "chains": {"max": None, "rebalance": None}, "replay": {"period": None}}}))
+        self.assertEqual((s["exclude"], s["chains"]["max"], s["chains"]["rebalance"], s["replay"]["period"]),
+                         ([], 1, True, 100))
+
+    def test_examples_validate(self):
+        import glob
+        from sipath import designfile
+        files = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "examples", "*.yaml")))
+        self.assertGreaterEqual(len(files), 6)
+        for p in files:
+            with self.subTest(example=os.path.basename(p)):
+                d, _ = designfile.load(p, generate=False)
+                config.settings(d)
 
 
 class Faults(unittest.TestCase):
@@ -1221,7 +1256,7 @@ class Transition(unittest.TestCase):
         g1, g2 = fr.simulate(faults._bits(c.inputs, pats), len(pats))
         for f in c.sites():
             want = bool(faults_tdf.detect(fr, g1, g2, len(pats), where, f))
-            text, _ = faults_tdf.miter_blif(fr, where, f)
+            text = faults_tdf.miter_blif(fr, where, f)
             got = bool(self.brute([(0, text)])[0][0] == "sat")
             self.assertEqual(got, want, f)
 
@@ -1285,7 +1320,7 @@ class Transition(unittest.TestCase):
             for f in c.sites():
                 got = faults_tdf.detect(fr, g1, g2, W, where, f)
                 self.assertEqual(got & ~faults_tdf.detect(ff, h1, h2, W, wf, f), 0, f)  # never more than without
-                text_m, _ = faults_tdf.miter_blif(fr, where, f)
+                text_m = faults_tdf.miter_blif(fr, where, f)
                 self.assertEqual(self.brute([(0, text_m)])[0][0] == "sat", bool(got), f)
             res = faults_tdf.generate(c, c.inputs, c.outputs, self.HELD, "scan_en", solve=self.brute,
                                       roles=faults.net_roles(g, ["f1", "f2"], self.HELD, ["clk"]), random_batches=0)
@@ -1584,9 +1619,9 @@ class JtagAtSpeed(unittest.TestCase):
 
     def test_svf_testbench(self):
         from sipath_sift import jtag
-        st = jtag.scan_streams(JtagScan().model(), JtagScan.CELLS, [], outputs=False)
+        st = jtag.scan_streams(JtagScan().model(), JtagScan.CELLS, outputs=False)
         self.assertEqual(st["tdo"], ["XXXXXX", "011XXX", "100XXX"])  # q.s output cell not compared
-        st2 = jtag.scan_streams(JtagScan().model(), JtagScan.CELLS, [])
+        st2 = jtag.scan_streams(JtagScan().model(), JtagScan.CELLS)
         self.assertTrue(all(a == b for a, b in zip(st["tdi"], st2["tdi"])))
         v = jtag.svf("top", st, 100, ir=jtag.SCAN_AS_IR, idle=3, clocks={"clk": 10})
         self.assertIn("SIR 4 TDI (5);", v)
@@ -1608,8 +1643,8 @@ class JtagAtSpeed(unittest.TestCase):
         m = SimpleNamespace(pi=["d[0]", "d[1]"], po=["q"], inputs=[], chains=[{"length": 1}],
                             patterns=[{"load": ["1"], "pi": "01", "unload": ["0"], "po": "1"}])
         cells = [{"cell": 0, "bit": "q", "dir": "output"}]
-        self.assertEqual(jtag.scan_streams(m, cells, [])["tdo"][1], "01")
-        self.assertEqual(jtag.scan_streams(m, cells, [], outputs=False)["tdo"][1], "0X")
+        self.assertEqual(jtag.scan_streams(m, cells)["tdo"][1], "01")
+        self.assertEqual(jtag.scan_streams(m, cells, outputs=False)["tdo"][1], "0X")
 
     def test_tap_net_and_access(self):
         from sipath_sift import access, jtag
@@ -2071,6 +2106,36 @@ class Reference(unittest.TestCase):
         doc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "reference.md")
         with open(doc) as f:
             self.assertEqual(f.read(), reference.text(), "docs/reference.md is stale: run python3 -m sipath_sift docs")
+
+
+class FaultClasses(unittest.TestCase):
+    def test_masked_output_only_is_blocked(self):  # not "tied": the design's logic does not block it, the mask does
+        from sipath_sift import faults
+        c = faults.Circuit("""module sift_cut (sift_pi_0, sift_pi_1, sift_po_0);
+  input sift_pi_0; input sift_pi_1; output sift_po_0; wire mo;
+  AND2 g (.A(sift_pi_0), .B(sift_pi_1), .X(sift_po_0));
+  BUF b (.A(sift_pi_0), .X(mo));
+endmodule
+""", lib())
+        res = faults.classify(c, c.inputs, ["00", "01", "10", "11"], {}, masked_nets=["mo"])
+        got = {(f["pin"], f["stuck"]): (f["class"], f["why"]) for f in res["list"] if f["site"] == "b"}
+        self.assertEqual(set(got.values()), {("blocked", "it reaches only masked outputs")})
+
+    def test_bits_the_tap_fixes_are_held(self):  # a scan-in bit fixed by the TAP blocks a fault; the design does not
+        from sipath_sift import compress, faults
+        v = """module sift_cut (sift_pi_0, sift_ppi_0, sift_ppi_1, sift_ppo_0, sift_ppo_1);
+  input sift_pi_0; input sift_ppi_0; input sift_ppi_1; output sift_ppo_0; output sift_ppo_1;
+  AND2 g (.A(sift_ppi_0), .B(sift_pi_0), .X(sift_ppo_1));
+  BUF b (.A(sift_ppi_1), .X(sift_ppo_0));
+endmodule
+"""
+        ch = [{"cells": ["f0", "f1"], "length": 2, "inverted": []}]
+        text, _ = compress.view(v, ch, ["f0", "f1"], [0], 1, fixed={(0, 1): 0})
+        c = faults.Circuit(text, lib())
+        pats = ["".join(str(k >> j & 1) for j in range(len(c.inputs))) for k in range(2 ** len(c.inputs))]
+        res = faults.classify(c, c.inputs, pats, {})
+        got = {f["stuck"]: f["class"] for f in res["list"] if f["site"] == "g" and f["pin"] == "B"}
+        self.assertEqual(got, {0: "blocked", 1: "blocked"})
 
 
 if __name__ == "__main__":

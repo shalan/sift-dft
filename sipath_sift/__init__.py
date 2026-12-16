@@ -5,11 +5,12 @@ package (``sipath.plugins`` entry point). It registers:
 
 * steps ``sift_prep`` (after synth), ``sift_scan`` (after floorplan), ``sift_stitch`` (after place),
   ``sift_atpg`` and ``sift_replay`` (after signoff);
-* the signoff check ``sift_chain`` (required);
-* checks in the run's verdict: ``sift_test_coverage`` (sift_atpg), ``sift_scan_replay`` and the other replays
-  (sift_replay);
+* the signoff checks ``sift_chain``, ``sift_equiv`` and ``sift_timing`` (required);
+* checks in the run's verdict: ``sift_test_coverage`` and ``sift_tdf_coverage`` (sift_atpg), ``sift_scan_replay``,
+  the other replays and ``sift_test_time`` (sift_replay);
 * a "DFT" section in sipath's run report;
-* scores ``sift_shortest_chains``, ``sift_best_coverage``, ``sift_least_test_time``;
+* scores ``sift_shortest_chains``, ``sift_best_coverage``, ``sift_least_test_time`` and ``sift_done`` (the
+  default of SiFT's tool steps);
 * the design-file section ``extensions.sift``;
 * the template ``openframe_sift`` (``sipath new <dir> --template openframe_sift``).
 """

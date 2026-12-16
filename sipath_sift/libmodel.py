@@ -24,7 +24,7 @@ import os
 import re
 from dataclasses import dataclass, field
 
-from sipath.liberty import truth_table, parse_function, variables
+from sipath.liberty import truth_table, parse_function
 
 # ----------------------------------------------------------------- parsing
 _TOKEN = re.compile(r'''
@@ -72,6 +72,9 @@ def _skip_group(text: str, pos: int) -> int:
         elif c == "/" and text.startswith("/*", pos):
             end = text.find("*/", pos + 2)
             pos = n if end < 0 else end + 1
+        elif c == "/" and text.startswith("//", pos):  # to the end of the line, as the tokenizer reads it
+            end = text.find("\n", pos)
+            pos = n if end < 0 else end
         elif c == "{":
             depth += 1
         elif c == "}":
@@ -401,8 +404,3 @@ def load(*paths: str) -> Library:
         for name, c in _load_one(os.path.realpath(p), os.path.getmtime(p)).items():
             cells.setdefault(name, c)
     return Library(cells)
-
-
-def fn_inputs(expr: str) -> set[str]:
-    """The pin names a Liberty function reads."""
-    return variables(parse_function(expr)) if expr.strip() else set()
