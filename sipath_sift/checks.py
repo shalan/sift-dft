@@ -157,7 +157,7 @@ def sift_timing(ctx, summary):
         else:
             period = float(override) if override is not None and (transition or db_.get("occ")) else None
             try:
-                text = testsdc.capture(db_, design_sdc, io, period)
+                text = testsdc.capture(db_, design_sdc, io, period, inputs, outputs)
             except ValueError as exc:
                 return {**out, "pass": False, "reason": f"capture: {exc}"}
         sdc = ctx.path(f"sift_{mode}.sdc")

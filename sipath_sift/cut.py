@@ -32,11 +32,17 @@ class CutMap:
     ff: list = field(default_factory=list)  # [instance] for sift_ppi_<k> / sift_ppo_<k>
     held: dict = field(default_factory=dict)  # {port bit: value}
     masked: list = field(default_factory=list)
+    pads: list = field(default_factory=list)  # [port bit] compared at a net inside (``observations``), not at the pad
     mi: list = field(default_factory=list)  # [inst.pin] macro outputs cut to sift_mi_<k> (macros="cut")
     mo: list = field(default_factory=list)  # [inst.pin] macro inputs cut to sift_mo_<k>
     generated_clocks: list = field(default_factory=list)  # clock sources proved by the equivalence miter
     gated: int = 0  # flip-flops behind a clock gate (next state folded with the gate's enable)
     trailing: list = field(default_factory=list)  # [k]: flops capturing on the clock pulse's falling edge (edges)
+
+    @property
+    def uncompared(self) -> list:
+        """The outputs whose pads no tester compares: logic that reaches only these is blocked, not unused."""
+        return self.masked + self.pads
 
     def to_json(self) -> dict:
         return {"pi": self.pi, "po": self.po, "ff": self.ff, "held": self.held, "masked": self.masked,
@@ -315,6 +321,8 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
             net = observations[b] if observations is not None else b
             if observations is not None and g.net(net) not in CONSTS and not g.drivers.get(g.net(net)):
                 raise ValueError(f"cannot locate the boundary capture net {net} for {b}")
+            if net != b:
+                cmap.pads.append(b)
             k = len(cmap.po)
             cmap.po.append(b)
             ports.append(("output", f"sift_po_{k}"))

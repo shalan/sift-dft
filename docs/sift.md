@@ -748,7 +748,10 @@ replays them like the stuck-at patterns. Replay checks each pattern's logic, not
 its timing. The timing they test is that of `sift_timing`'s capture mode: the
 design's SDC with scan enable 0, at the same period. When transition patterns
 are enabled, keep capture in `timing.modes`. An `at_speed.period` override
-also changes the capture clock and its scan-port delays. It needs one test
+also changes the capture clock and its scan-port delays. If it is shorter than
+the design's period, capture mode leaves out setup to and from the ports:
+transition patterns hold the inputs and strobe no output, and signoff times
+those paths at the design's period. An override needs one test
 clock with a literal period. For a custom waveform, provide a matching SDC.
 
 ### On-chip clock control

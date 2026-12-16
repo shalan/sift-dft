@@ -25,7 +25,7 @@ from sipath.tools.openroad.tcl import q
 
 # statements at the start of a line (or after "{" or ";"), so a commented-out one ("# create_clock ...") is not read
 _CLOCK = re.compile(r"(?:^|[;{])[ \t]*create_clock\b(?P<args>[^\n;#]*)", re.M)
-_PERIOD = re.compile(r"-period\s+([\d.eE+-]+)(?=\s|$)")
+_PERIOD = re.compile(r"-period\s+([\d.eE+-]+)(?=[\s}\]]|$)")  # a whole literal: not 10*$k
 _NAME = re.compile(r"-name\s+(\{[^}]*\}|\"[^\"]*\"|\S+)")
 _PORTS = re.compile(r"get_ports\s+(\{[^}]*\}|\"[^\"]*\"|[^\]\s]+)")
 _UNCERTAINTY = re.compile(r"(?:^|[;{])[ \t]*set_clock_uncertainty\s+(?:-\w+\s+)*([\d.eE+-]+)", re.M)
@@ -149,14 +149,21 @@ def retime_capture(sdc: str, clocks: list[str], period: float) -> str:
     return sdc[:start + value.start(1)] + str(period) + sdc[start + value.end(1):]
 
 
-def capture(db_: dict, design_sdc: str, io_delay: float, period: float | None = None) -> str:
-    """The capture-mode SDC: the design's, then scan enable 0, holds and scan-port delays."""
+def capture(db_: dict, design_sdc: str, io_delay: float, period: float | None = None,
+            inputs: list[str] = (), outputs: list[str] = ()) -> str:
+    """The capture-mode SDC: the design's, then scan enable 0, holds and scan-port delays. With a ``period``
+    (at_speed.period) shorter than the design's, setup to and from the ports (``inputs``/``outputs``, by name) is
+    left out: transition patterns hold the inputs through both pulses and strobe no output, and stuck-at patterns
+    use them at the tester's slow period. Signoff times those paths at the design's period; hold stays checked."""
     ports = db_["ports"]
     clocks = list(db_["constraints"].get("clocks") or [])
     occ = db_.get("occ")
+    faster = False
     if period is not None:
         domains = [d["clock"] for d in occ["domains"]] if occ else clocks
+        was = max((c["period"] for c in design_clocks(design_sdc) if set(c["ports"]) & set(domains)), default=period)
         design_sdc = retime_capture(design_sdc, domains, period)
+        faster = period < was
     found = [c for c in design_clocks(design_sdc) if c["name"]]
     if not found:
         raise ValueError("no create_clock -period in the design SDC: capture mode has no clock to time against")
@@ -172,4 +179,12 @@ def capture(db_: dict, design_sdc: str, io_delay: float, period: float | None = 
     lines.append(f"set_input_delay {d:g} -clock {ref['name']} "
                  f"{_ports(list(ports['si']) + ([ports['mask']] if ports.get('mask') else []))}")
     lines.append(f"set_output_delay {d:g} -clock {ref['name']} {_ports(ports['so'])}")
+    if faster:
+        lines.append(f"# at_speed.period {period:g} ns, shorter than the design's {was:g} ns: no setup at the ports")
+        clock_ports = {p for c in found for p in c["ports"]} | set(clocks) | ({occ["slow"]} if occ else set())
+        data_in = [p for p in inputs if p not in clock_ports and not any(c.startswith(p + "[") for c in clock_ports)]
+        if data_in:
+            lines.append(f"set_false_path -setup -from {_ports(data_in)}")
+        if outputs:
+            lines.append(f"set_false_path -setup -to {_ports(outputs)}")
     return "\n".join(lines) + "\n"

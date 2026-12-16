@@ -780,7 +780,7 @@ def classify(c: Circuit, inputs: list[str], patterns: list[str], held: dict, mas
         elif not _obs(c, locs, masked_obs, k_all):
             cls, why = "blocked", "the held inputs block every path to an output"
         elif not _obs(c, locs, obs_all, k_all):
-            cls, why = "blocked", "it reaches only masked outputs"
+            cls, why = "blocked", "it reaches only outputs that are not compared"
         else:
             todo.append((k, f))
         out.append({"site": site, "cell": cell, "pin": pin, "dir": d, "stuck": val, "class": cls, "why": why,
