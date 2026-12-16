@@ -61,7 +61,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 
 | key | type | default | description |
 |---|---|---|---|
-| `min_coverage` | number | – | fail sift_atpg below this test coverage (%) |
+| `min_coverage` | number | – | the least stuck-at test coverage (%): below it the required check sift_test_coverage fails the run |
 | `timeout` | number | – | Quaigh time limit (s); default the run's tool timeout |
 | `estimate` | bool | false | estimate the pattern count in sift_prep (Quaigh on the prepared netlist, every flop scanned), so sift_least_test_time can rank sift_stitch variants; always on with chains.test_time_ms (default false) |
 | `faults` | bool | true | grade every stuck-at fault on the cell pins of the test view and say why each undetected one is not (sift_faults.json, the report's Faults section); default true |
@@ -69,7 +69,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `compact` | bool | true | keep only the patterns needed to detect every fault the whole set detects (with faults); default true |
 | `top_up` | bool | – | after Quaigh, one SAT pattern (ABC) for each fault the grading proves testable but no pattern detects, then grade and compact again (with faults); default true with compression.decompressor: lfsr, else false |
 | `transition` | bool | false | also make launch-on-capture transition-fault patterns (patterns_tdf.json, sift_faults_tdf.json; two clock pulses at the functional period after each load, see at_speed); default false |
-| `transition_min_coverage` | number | – | fail sift_atpg below this transition test coverage (%) |
+| `transition_min_coverage` | number | – | the least transition test coverage (%): below it the required check sift_tdf_coverage fails the run |
 | `transition_random` | int | 8 | at most this many batches of 1,024 random transition patterns before SAT; default 8 |
 | `transition_sat_conflicts` | int | 10000 | ABC's conflict limit per transition fault; default 10000 |
 | `jobs` | int | – | ABC processes in parallel for transition patterns; default 8 |
@@ -179,11 +179,11 @@ Stuck-at ATPG (Quaigh) on the routed netlist's capture cycle, every scan flip-fl
 | parameter | type | default | allowed | description |
 |---|---|---|---|---|
 | `seed` | int | 1 |  | Quaigh's random seed |
-| `min_coverage` | float | – | 0..100 | fail below this test coverage in % (default extensions.sift.atpg) |
+| `min_coverage` | float | – | 0..100 | the least test coverage in %: below it the run fails (default extensions.sift.atpg) |
 
 ### sift_replay
 
-Replay the patterns through the routed gate-level netlist: shift in and out of the real chains, compare outputs and scan-outs. Every pattern on Verilator (cell models from Liberty), a sample on Icarus (the PDK's cell models); or every pattern on Icarus. Fails on any mismatch.
+Replay the patterns through the routed gate-level netlist: shift in and out of the real chains, compare outputs and scan-outs. Every pattern on Verilator (cell models from Liberty), a sample on Icarus (the PDK's cell models); or every pattern on Icarus. A mismatch fails the run's verdict (a required check), not the step, so its report and patterns are still written.
 
 | parameter | type | default | allowed | description |
 |---|---|---|---|---|
@@ -208,7 +208,7 @@ For a flow step's `score:` (which attempt among its variants is selected).
 
 | score | prefers |
 |---|---|
-| `sift_best_coverage` | Highest stuck-at test coverage, then fewest patterns. |
+| `sift_best_coverage` | Highest stuck-at test coverage (SiFT's graded figure, Quaigh's without it), then fewest patterns. |
 | `sift_done` | The default score of SiFT's tool steps (sift_prep, sift_atpg, sift_replay; sipath's auto score knows only its own steps' metrics): fewer design-rule errors first, then fewer replay failures, then higher coverage. A flow item's own score still wins. |
 | `sift_least_test_time` | Fewest shift cycles: (longest chain + 1) x patterns. On sift_atpg attempts the patterns are ATPG's; on sift_stitch attempts sift_prep's estimate (extensions.sift.atpg.estimate or chains.test_time_ms), without which they have no score. |
 | `sift_shortest_chains` | Shortest longest chain (shift cycles per pattern), then least scan wiring. |

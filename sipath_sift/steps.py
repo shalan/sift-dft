@@ -81,6 +81,7 @@ def sift_prep(ctx):
     rules again on the result. Writes the netlist and sift.json. Settings: extensions.sift."""
     from sipath.synth import dont_use
     d = ctx.design
+    avoid = dont_use(ctx.pdk, d)  # the cells the design may not use
     src = input_netlist(ctx)
     s = config.settings(d)
     if not s["enable"]:
@@ -164,12 +165,12 @@ def sift_prep(ctx):
         if bscan and bscan["scan"] and test_clock in clocks and test_clock not in domains:  # behind the SCAN clock
             # mux, so TCK reaches it too (a clock control's mux, inserted below, takes all of the clock's loads)
             test_clock = f"sift_c_{test_clock}"
-        fixes = drc.apply(mod, lib, todo, tm, se, test_clock, dont_use(ctx.pdk, d))
+        fixes = drc.apply(mod, lib, todo, tm, se, test_clock, avoid)
         if virtual:  # test mode is the TAP's SCAN select, not a port
-            fixes.append(jtag.test_mode_net(mod, lib, tm, dont_use(ctx.pdk, d)))
+            fixes.append(jtag.test_mode_net(mod, lib, tm, avoid))
             created = [c for c in created if c[1] != tm]
         elif bscan and bscan["scan"]:  # under SCAN the test-mode logic is on as well
-            fixes.append(jtag.test_mode_or(mod, lib, tm, dont_use(ctx.pdk, d)))
+            fixes.append(jtag.test_mode_or(mod, lib, tm, avoid))
         new = edit.write(mod)
     else:
         if virtual:  # test mode is an internal net (the TAP's SCAN select, below)
@@ -177,24 +178,23 @@ def sift_prep(ctx):
         new = add_ports(text, d.top, created)
     occ_rec = None
     if use_occ and not port_errors:
-        from sipath.synth import dont_use as du
         m2 = parse_verilog(new, d.top, assign_constants=True)
-        icg = occ.find_icg(lib, du(ctx.pdk, d))
-        mux = lib.find("(a&!s)|(b&s)", ["a", "b", "s"], du(ctx.pdk, d))
+        icg = occ.find_icg(lib, avoid)
+        mux = lib.find("(a&!s)|(b&s)", ["a", "b", "s"], avoid)
         if icg is None or mux is None:
             raise RuntimeError("sift_prep: at_speed.mode occ needs a latch-based clock gate and a mux in the library")
-        block = occ.synthesize(ctx, len(domains), icg, mux, liberty_files(ctx)[0], du(ctx.pdk, d), ctx.pdk.tie_hi,
-                               ctx.pdk.tie_lo, occ.find_clock_buffer(lib, du(ctx.pdk, d)))
+        block = occ.synthesize(ctx, len(domains), icg, mux, liberty_files(ctx)[0], avoid, ctx.pdk.tie_hi,
+                               ctx.pdk.tie_lo, occ.find_clock_buffer(lib, avoid))
         occ_rec = occ.insert(m2, block, domains, slow, tm, se, asp)
         occ_rec["flops"] = occ.count_flops(m2, lib)
         occ_rec["mux_out"] = mux[2]  # the mux's output pin: the pulse test probes it (X on sky130, Z on gf180)
         if virtual:  # access: jtag: test mode, the slow clock and at_speed come from the TAP (SCAN, SCAN_AS)
             if not any(f["fix"] == "scan_tm" for f in fixes):
-                fixes.append(jtag.test_mode_net(m2, lib, tm, du(ctx.pdk, d)))
+                fixes.append(jtag.test_mode_net(m2, lib, tm, avoid))
             fixes.append(jtag.tap_net(m2, lib, "sift_scan_clk", slow, "slow_buf", f"the clock controls' slow clock "
-                                      f"{slow} is the TAP's gated TCK", du(ctx.pdk, d)))
+                                      f"{slow} is the TAP's gated TCK", avoid))
             fixes.append(jtag.tap_net(m2, lib, "sift_scan_as", asp, "as_buf", f"{asp} is the TAP's SCAN_AS select "
-                                      "(at-speed capture)", du(ctx.pdk, d)))
+                                      "(at-speed capture)", avoid))
         new = edit.write(m2)
         clocks = clocks + [slow]
         user_holds[asp] = 0  # capture on the slow clock: the test view and stuck-at patterns
@@ -336,6 +336,7 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
     from sipath.synth import dont_use
     from sipath.tools import yosys
     d = ctx.design
+    avoid = dont_use(ctx.pdk, d)  # the cells the design may not use
     pins = {k: v for k, v in s["tap"]["pins"].items() if v}
     have = mod.port_bits()
     nets = {n for i in mod.instances for n in i.conns.values()} | set(mod.wires) | set(have)
@@ -359,11 +360,10 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
     cells = jtag.plan(ports, skip, include=s["boundary_scan"].get("include"))
     scan = None
     if s["access"] in ("both", "jtag"):  # the chains through JTAG: clocks from the TAP, resets inactive under SCAN
-        from sipath.synth import dont_use as du
-        buf = lib.find("a", ["a"], du(ctx.pdk, d))
+        buf = lib.find("a", ["a"], avoid)
         if buf is None:
             raise RuntimeError("sift_prep: no buffer in the library for the TAP's scan return")
-        mx = lib.find("(a&!s)|(b&s)", ["a", "b", "s"], du(ctx.pdk, d))
+        mx = lib.find("(a&!s)|(b&s)", ["a", "b", "s"], avoid)
         if mx is None:
             raise RuntimeError("sift_prep: no mux in the library for the clocks under SCAN")
         scan = {"clocks": [c for c in clocks if c in mod.port_bits() and c not in occ_domains],
@@ -390,11 +390,11 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
     std = liberty_files(ctx)[0]
     ys = ctx.path("sift_jtag.ys")
     with open(ys, "w") as fh:
-        fh.write(jtag.synth_script(d.top, std, dont_use(ctx.pdk, d), ctx.pdk.tie_hi, ctx.pdk.tie_lo, files))
+        fh.write(jtag.synth_script(d.top, std, avoid, ctx.pdk.tie_hi, ctx.pdk.tie_lo, files))
     yosys.script(ctx, ys, ctx.path("sift_jtag.yosys.log"), ctx.path("sift_jtag.yosys.out"))
     with open(files["out"]) as fh:
         wrap = parse_verilog(fh.read(), d.top)
-    merged = jtag.merge(mod, wrap, pins)
+    merged = jtag.merge(mod, wrap)
     added = sum(1 for i in merged.instances if i.name.startswith(jtag.PREFIX))
     rec = {"pins": pins, "idcode": idcode, "cells": cells, "instances": added,
            "ports": [{"name": p.name, "direction": p.direction, "width": p.width, "lsb": p.lsb} for p in ports],
@@ -409,8 +409,8 @@ def estimate_patterns(ctx, text: str, top: str, lib, db_: dict) -> dict:
     from . import quaigh
     g = Graph(parse_verilog(text, top, assign_constants=True), lib)
     if access.virtual(db_):  # test mode (and scan enable, if a fix loads it) as ports; no scan port exists yet
-        g = Graph(access.cut(g.mod, lib, [n for n in (db_["ports"].get("tm"), db_["ports"]["se"])
-                                          if n and access.has_net(g.mod, n)], []), lib)
+        cuts = [db_["ports"].get(k) for k in ("tm", "se", "shift_clock", "at_speed")]  # as sift_prep's check
+        g = Graph(access.cut(g.mod, lib, [n for n in cuts if n and access.has_net(g.mod, n)], []), lib)
     pats = db_.get("exclude") or []  # excluded flops (the TAP's) are held constant, not scanned
     order = sorted(i.name for i in g.mod.instances if (c := lib.get(i.cell)) is not None and c.is_flop
                    and not any_match(i.name, pats))
@@ -472,13 +472,11 @@ def sift_scan(ctx):
     before = ops.masters(ctx.session)
     pats = list(db_.get("exclude") or s["exclude"]) + list((ctx.design.dont_touch or {}).get("instances") or [])
     keep = sorted(i for i in before if any_match(i, pats))
-    marked = [i for i in keep]
-    changed = ops.set_dont_touch(ctx.session, marked, True)
+    changed = ops.set_dont_touch(ctx.session, keep, True)  # the design's own dont_touch is already set: kept
     try:
         ops.scan_replace(ctx.session)
     finally:
-        if changed:
-            ops.set_dont_touch(ctx.session, marked, False)
+        ops.set_dont_touch(ctx.session, changed, False)
     if (db_.get("jtag") or {}).get("scan"):  # sift_stitch moves the TAP's scan return: keep it until then
         ops.set_dont_touch(ctx.session, [jtag.SCAN_RET], True)
     after = ops.masters(ctx.session)
@@ -591,11 +589,11 @@ def sift_stitch(ctx):
     codec = None
     if n_comp:
         codec = insert_codec(ctx, db_, s, vpath, temp_si, temp_so)
-        flops = codec.pop("flops")
+        chained = codec.pop("flops")
         db_["compress"] = codec
         if jscan:  # the codec behind the TAP: TDI feeds the decompressor (and the boundary register), TDO the
             pt = db_["ports"]  # compactor
-            hook = jtag_hookup(ctx, db_, vpath, pairs=[{"si": pt["si"][0], "so": pt["so"][0]}], cells=flops,
+            hook = jtag_hookup(ctx, db_, vpath, pairs=[{"si": pt["si"][0], "so": pt["so"][0]}], cells=chained,
                                head=db_["jtag"]["pins"]["tdi"])
     buffers = 0
     if p.get("buffer_scan_nets", True):
@@ -637,9 +635,8 @@ def sift_stitch(ctx):
     if virtual:  # the temporary ports go once the step's timing queries (sipath's metrics too) are done
         gone = [se, *db_["ports"]["si"], *db_["ports"]["so"]]
         ctx.before_save.append(lambda c: ops.drop_ports(c.session, gone))
-    if codec:
+    if codec:  # the temporary ports go; each chain's scan pin, in chain order
         ctx.before_save.append(lambda c: ops.drop_ports(c.session, temp_si + temp_so))
-    if codec:  # each chain's scan pin, in chain order
         codec["chain_pins"] = [codec["pin_of"][ch["si"]] for ch in chains]
         if codec.get("lfsr"):  # the phase shifter's taps, in chain order too
             codec["lfsr"]["chain_taps"] = [codec["lfsr"]["taps_of"][ch["si"]] for ch in chains]
@@ -702,13 +699,12 @@ def insert_codec(ctx, db_: dict, s: dict, vpath: str, temp_si: list[str], temp_s
         if not clocks:
             raise RuntimeError("sift_stitch: compression.decompressor lfsr needs a clock port for the LFSR")
         bits = int(cs.get("lfsr_bits") or 24)
-        plan = compress.lfsr_plan(bits, m, len(used), int(ctx.params.get("seed") or 1))
+        plan = compress.lfsr_plan(bits, m, len(used), 1)
         plan["warmup"] = compress.default_warmup(bits, m) if cs.get("warmup") is None else int(cs["warmup"])
         if jscan:  # TDI feeds the boundary register too: a load must be at least as long, its last bits the inputs
             plan["warmup"] = max(plan["warmup"], len(db_["jtag"]["cells"]) - longest)
     if mask:
-        L = max(len(trace_chain(g, temp_si[c], set(temp_so))["cells"]) for c in used)
-        L += plan["warmup"] if plan else 0
+        L = longest + (plan["warmup"] if plan else 0)
         if len(used) > L:
             raise RuntimeError(f"sift_stitch: compression.x_mask shifts one mask bit per chain with each load: "
                                f"{len(used)} chains need a load of at least that many shifts, a load is {L} "
@@ -779,7 +775,8 @@ def jtag_hookup(ctx, db_: dict, vpath: str, pairs: list[dict] | None = None, cel
     vals = drc.propagate(g, holds)
     falling = [x for x in cells or [] if flop_clock(g, x, vals)["trailing"]]
     if falling:
-        raise RuntimeError(f"sift_stitch: the chains through JTAG (extensions.sift.access: both) need rising-edge "
+        mode = config.settings(ctx.design)["access"]
+        raise RuntimeError(f"sift_stitch: the chains through JTAG (extensions.sift.access: {mode}) need rising-edge "
                            f"scan flops; {len(falling)} capture on the falling edge, e.g. {falling[:3]} (use direct)")
     avoid = dont_use(ctx.pdk, ctx.design)
     mx = lib.find("(a&!s)|(b&s)", ["a", "b", "s"], avoid)
@@ -928,8 +925,8 @@ def chain_length(session, n: int, mixing: str, se: str, si: str, so: str, flops:
         ops.dft_config(session, n, mixing, se, si, so, length, report=False)
         return ops.planned_chains(session)
     hi = int(flops or 0) or 1 << 20
-    if count(hi) > n:
-        raise ValueError(f"sift_stitch: {count(hi)} clock domains need that many chains under {mixing}, more than "
+    if (k := count(hi)) > n:
+        raise ValueError(f"sift_stitch: {k} clock domains need that many chains under {mixing}, more than "
                          f"max_chains {n} (raise extensions.sift.chains.max, or use clock_mix)")
     lo = max(1, -(-hi // n))
     while lo < hi:
@@ -954,8 +951,7 @@ def tree_fanout(g: Graph, port: str) -> int:
         for ld in loads:
             c = g.cell(ld.inst) if ld.inst else None
             if c is not None and (c.is_buffer or c.is_inverter):
-                out = [pin for pin in c.outputs]
-                for pin in out:
+                for pin in c.outputs:
                     nn = g.pin_net(ld.inst, pin)
                     if nn:
                         todo.append(nn)
@@ -994,10 +990,11 @@ def sift_shortest_chains(m):
 
 @registry.score
 def sift_best_coverage(m):
-    """Highest stuck-at test coverage, then fewest patterns."""
-    if m.get("sift_coverage") is None:
+    """Highest stuck-at test coverage (SiFT's graded figure, Quaigh's without it), then fewest patterns."""
+    cov = m.get("sift_test_coverage", m.get("sift_coverage"))
+    if cov is None:
         return None
-    return (m["sift_coverage"], -(m.get("sift_patterns") or 0))
+    return (cov, -(m.get("sift_patterns") or 0))
 
 
 @registry.score
@@ -1013,10 +1010,10 @@ def sift_least_test_time(m):
     return -(m["sift_chain_max_length"] + 1) * pats
 
 
-
 @registry.score
 def sift_done(m):
     """The default score of SiFT's tool steps (sift_prep, sift_atpg, sift_replay; sipath's auto score knows
     only its own steps' metrics): fewer design-rule errors first, then fewer replay failures, then higher
     coverage. A flow item's own score still wins."""
-    return (-(m.get("sift_drc_errors") or 0), -(m.get("sift_replay_failed") or 0), m.get("sift_coverage") or 0.0)
+    return (-(m.get("sift_drc_errors") or 0), -(m.get("sift_replay_failed") or 0),
+            m.get("sift_test_coverage", m.get("sift_coverage")) or 0.0)

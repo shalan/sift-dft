@@ -120,9 +120,9 @@ def responses(fr: Frames, ins: list[str], outs: list[str], patterns: list[str]) 
 
 
 # --------------------------------------------------------------------------- the two-frame miter
-def miter_blif(fr: Frames, where, fault) -> tuple[str, list[str]]:
-    """A BLIF whose output is 1 exactly for loaded states and inputs that detect ``fault``, and the input names
-    it uses. Frame 1's nets are ``a<n>``, frame 2's ``b<n>`` (good) and ``f<n>`` (faulty); inputs keep their
+def miter_blif(fr: Frames, where, fault) -> str:
+    """A BLIF whose output is 1 exactly for loaded states and inputs that detect ``fault`` (its inputs: only those
+    the fault's cones use). Frame 1's nets are ``a<n>``, frame 2's ``b<n>`` (good) and ``f<n>`` (faulty); inputs keep their
     port names, frame 2's flip-flop inputs are frame 1's next state."""
     c = fr.c
     site, _, pin, _, val = fault
@@ -204,7 +204,7 @@ def miter_blif(fr: Frames, where, fault) -> tuple[str, list[str]]:
     else:
         lines.append(".names m")
     lines.append(".end")
-    return "\n".join(lines) + "\n", used_in
+    return "\n".join(lines) + "\n"
 
 
 ABC_SCRIPT = """set -u
@@ -223,7 +223,6 @@ def abc_solver(ctx, d: str, conflicts: int, jobs: int, image=None):
     script = os.path.join(d, "solve.sh")
     with open(script, "w") as fh:
         fh.write(ABC_SCRIPT.format(conflicts=int(conflicts)))
-    calls = {"n": 0}
 
     def solve(items):
         for f in os.listdir(d):
@@ -235,7 +234,6 @@ def abc_solver(ctx, d: str, conflicts: int, jobs: int, image=None):
             with open(p, "w") as fh:
                 fh.write(text)
             files.append(p)
-        calls["n"] += 1
         n = max(1, min(jobs, len(files)))
         parts = [files[k::n] for k in range(n)]
 
@@ -267,7 +265,6 @@ def abc_solver(ctx, d: str, conflicts: int, jobs: int, image=None):
         for key, _ in items:
             res.setdefault(key, ("aborted",))
         return res
-    solve.calls = calls
     return solve
 
 
@@ -365,10 +362,7 @@ def generate(c: F.Circuit, ins: list[str], outs: list[str], held: dict, se: str 
                     chunk.append(k)
             if not chunk:
                 break
-            items, used = [], {}
-            for k in chunk:
-                text, used[k] = miter_blif(fr, where, faults[k])
-                items.append((k, text))
+            items = [(k, miter_blif(fr, where, faults[k])) for k in chunk]
             res = solve(items)
             stats["sat_calls"] += len(items)
             stats["sat_batches"] += 1
@@ -465,7 +459,7 @@ def codec_second_opinion(full: F.Circuit, res: dict, solve, log=None) -> int:
         items = []
         for k in chunk:
             f = res["list"][k]
-            items.append((k, miter_blif(fr, where, idx[(f["site"], f["pin"], val[f["kind"]])])[0]))
+            items.append((k, miter_blif(fr, where, idx[(f["site"], f["pin"], val[f["kind"]])])))
         out = solve(items)
         for k in chunk:
             r = out.get(k, ("aborted",))[0]

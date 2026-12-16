@@ -22,11 +22,12 @@ import re
 
 from sipath.tools.openroad.tcl import q
 
-_CLOCK = re.compile(r"create_clock\b(?P<args>[^\n]*)")
+# statements at the start of a line (or after "{" or ";"), so a commented-out one ("# create_clock ...") is not read
+_CLOCK = re.compile(r"(?:^|[;{])[ \t]*create_clock\b(?P<args>[^\n]*)", re.M)
 _PERIOD = re.compile(r"-period\s+([\d.eE+-]+)")
 _NAME = re.compile(r"-name\s+(\{[^}]*\}|\"[^\"]*\"|\S+)")
 _PORTS = re.compile(r"get_ports\s+(\{[^}]*\}|\"[^\"]*\"|[^\]\s]+)")
-_UNCERTAINTY = re.compile(r"set_clock_uncertainty\s+(?:-\w+\s+)*([\d.eE+-]+)")
+_UNCERTAINTY = re.compile(r"(?:^|[;{])[ \t]*set_clock_uncertainty\s+(?:-\w+\s+)*([\d.eE+-]+)", re.M)
 # the design's port environment and design-rule limits: the same in shift mode as in function
 _ENVIRONMENT = re.compile(r"^[ \t]*(set_load|set_driving_cell|set_input_transition|set_max_transition|"
                           r"set_max_capacitance|set_max_fanout)\b[^\n]*", re.M)

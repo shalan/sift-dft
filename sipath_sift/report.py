@@ -17,8 +17,10 @@ from __future__ import annotations
 import os
 import re
 
+from .faults import UNTESTABLE
+from .faults_tdf import EXCLUDED as TDF_EXCLUDED
+
 UNOBSERVABLE = re.compile(r"unobservable=(\d+)")
-UNTESTABLE = ("tied", "blocked", "unused", "redundant")
 MEANING = {
     "detected": "a capture pattern shows it on an output or scan flop",
     "chain": "the chain test (shifting) shows it: clock and set/reset trees, scan enable, scan-in paths",
@@ -67,7 +69,6 @@ TDF_MEANING = {
     "undetected": "testable, but no pattern detects it",
     "aborted": "SAT gave no answer within its conflict limit",
 }
-TDF_EXCLUDED = ("scan_path", "clock", "tied", "blocked", "unused", "untestable")
 
 
 def transition_section(t: dict, rep: dict | None = None) -> list[str]:
@@ -158,7 +159,7 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                   + (f" (test mode {db_['ports']['tm']} = 1 in test)" if fixes else "")))
     # signoff checks
     st, det, r = _check(signoff, "sift_chain")
-    if r.get("pass"):
+    if r.get("pass") and not r.get("skipped"):
         det = f"{r['chains']} chain(s), lengths {r['lengths']}"
     items.append(("scan chains (sift_chain)", st, det))
     cmp_ = db_.get("compress")
@@ -181,11 +182,11 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
                     else "; no stuck-at fault lost to compression")
         items.append(("scan compression", "reported", det))
     st, det, r = _check(signoff, "sift_equiv")
-    if r.get("pass"):
+    if r.get("pass") and not r.get("skipped"):
         det = f"{r.get('flops')} state elements, {r.get('method')}; clocks {', '.join(r.get('clocks') or [])}"
     items.append(("equivalence (sift_equiv)", st, det))
     st, det, r = _check(signoff, "sift_timing")
-    if r.get("pass") or r.get("shift"):
+    if (r.get("pass") or r.get("shift")) and not r.get("skipped"):
         modes = [m for m in ("shift", "capture") if isinstance(r.get(m), dict)]
         det = (det + "; " if det else "") + "; ".join(
             f"{m} setup {r[m]['wns']} ns, hold {r[m]['whs']} ns" for m in modes) + (

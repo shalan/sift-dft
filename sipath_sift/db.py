@@ -7,12 +7,17 @@ next step reads the nearest one up its chain (``from_ctx``).
 Layout (version 1)::
 
     version, design, top
-    ports        {se, tm, si: [...], so: [...], created: [...]}
+    ports        {se, tm, si: [...], so: [...], created: [...], used, virtual, pins, shift_clock, at_speed, mask}
     constraints  {hold: {port: 0|1}, mask_outputs: [...], clocks: [...]}
     drc          [{rule, severity, what, fix}]
-    scan_cells   {replaced: n, skipped: [{instance, reason}], excluded: [...]}
+    scan_cells   {replaced: n, already_scan: n, skipped: [{instance, reason}], excluded: [...]}
     chains       [{name, si, so, clock, length, cells: [instance, ...]}]   # cells from scan-in to scan-out
     atpg         {engine, patterns, inputs: [...], outputs: [...], coverage: {...}}
+
+Also, by the step that writes them: sift_prep's ``exclude``, ``fixes``, ``flops``, ``netlist_before``, ``jtag``
+(the TAP and boundary register), ``occ`` (clock control) and ``estimate`` (the pattern estimate); sift_stitch's
+``stitch`` (the chain plan, the test-time choice, the JTAG hookup) and ``compress`` (the codec). The code that
+writes a key is the reference for its fields.
 """
 from __future__ import annotations
 

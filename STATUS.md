@@ -1,5 +1,50 @@
 # SiFT status
 
+## Next — planned 2026-12-16, not started
+
+M5 in the order proposed; diagnosis first because the fault list, the patterns and the fault simulator it
+needs already exist, and it is what a tester's fail log is for.
+
+| task | what it is | starting point |
+|---|---|---|
+| G1 diagnosis | from a tester's fail log (which patterns failed, at which chain bit or output), rank the faults that best explain it | `sift_faults.json` and `sift_faults_tdf.json` (every fault and its class), the patterns, `faults.py`'s simulator; with compression, map a scan-out pin's failing shift back to the chains that feed it (the compactor's XOR tree), and the X-mask to isolate a chain |
+| G2 memory BIST | a March-test controller around SRAM macros, run from the TAP | needs a design with a macro (neither walk-through design has one); the TAP's free instruction codes |
+| G3 test points | control and observe points on logic random-resistant or hard to reach | little to gain on the examples (picorv32 99.98 % stuck-at); worth it for designs whose coverage stalls or whose pattern count is high |
+| G4 IEEE 1500 / 1687 | wrappers around cores and a reconfigurable network of test registers | the largest; builds on the boundary register and the TAP |
+
+Housekeeping, later:
+
+- Move the planning notes kept outside the repo (`PLAN.md`, `DESIGN_M3_ATSPEED.md`, `DESIGN_M4_STEP2.md`) into
+  `docs/design/`; this file names the two design notes.
+- Delete merged branches: in sift-dft on GitHub (compress-combos, compress-lfsr, jtag-test-time, sipath-checks,
+  test-time-check, tutorial, walkthrough), and the local `plugins/sift-*` branches in the sipath checkout.
+- picorv32's transition test (6.6 ms with 40 chains) has no time target; `chains.test_time_ms` judges stuck-at
+  only.
+- sipath's RTL-to-netlist equivalence stays inconclusive on picorv32 (induction times out on the register file);
+  SiFT's own `sift_equiv` passes.
+
+Left from the repo-wide review of 2026-12-16 (its fixes are in the commit that adds this list). These need the full
+flow to confirm, so they wait for a run:
+
+- Duplication to fold into shared helpers: the Icarus compile-and-run in `replay.py` (four copies) and its scan
+  holds (two); the Yosys synthesis script and tie-cell code in `jtag.py` and `occ.py`; the Verilog identifier helper
+  (`jtag`, `occ`, `edit`, `cut`); `jtag.test_mode_net` as a `tap_net` call; in `faults.py` / `faults_tdf.py` the
+  coverage arithmetic (four copies), the ABC script and its result parser, the miter's fault cone and output lines,
+  and `net_roles` against `_const` / `_sensitive`; in `cut.py` the q/qn output block (four copies) and the pin-value
+  closure (also in `drc.py`, whose `held_state` re-implements `_value_of`).
+- Faults that only the TAP's fixed scan-in bits block (`access: jtag` with compression) are now "blocked", but are
+  not re-proven on the view without the codec, so they are not counted as lost to compression.
+- `report.volume` rounds the time; the test-time target should be judged on the unrounded time with the at-speed
+  cycles at their own period (no caller passes at-speed cycles today).
+- `docs/sift.md` (clock control under JTAG) gives as the reason for naming `sift_c_<clock>` in `clock_nets` that
+  CTS stops at the SCAN mux; shalan/sipath#227 lets CTS follow a single-load mux, so check whether SiFT can drop that
+  requirement.
+- `examples/picorv32_sift.yaml` keeps `equiv: induct` with `equiv_on_timeout: warn` for a false failure that
+  shalan/sipath#200 fixed; check whether sipath's default bounded check now passes on picorv32.
+- Small: the per-pin `clock` flag in `libmodel` is never read; `tie_value` and `tie()` accept different constant
+  spellings; `faults_tdf`'s inverse of `KIND` is spelled out by hand; CI's "reference docs are current" step repeats
+  the unit test.
+
 ## M4 (compression) — started 2026-12-13
 
 Exit: 10× test-data reduction with ≤ 0.5 pp coverage loss on picorv32 (H1). Met 2026-12-14 by step 2: 40
@@ -62,7 +107,7 @@ Seen on the way: sipath's synthesis equivalence now reports mixclk as inconclusi
   extraction pass (setup +6.1 ns, hold +0.13 ns after CTS, 3 corners). Not further: sipath has no IHP signoff
   (no decks), so the SiFT checks, ATPG and replay cannot run. Two more gaps: (1) in Docker mode the IHP files
   exist only in the image, so sipath's RTL synthesis and `sift_prep`, which read the Liberty on the host, fail
-  (FileNotFoundError on `/OpenROAD-flow-scripts/...`; filed as shalan/sipath#226); the run used a host copy of the image's platform tree and
+  (FileNotFoundError on `/OpenROAD-flow-scripts/...`; filed as shalan/sipath#226, since fixed by shalan/sipath#231); the run used a host copy of the image's platform tree and
   a PDK description pointing at it, and a netlist synthesized by Yosys in the image. (2) SiFT's JTAG hookup
   needs an active-low latch without reset; IHP has only `dllr`/`dllrq` (with reset), so `access: both|jtag`
   would stop in `sift_stitch` until SiFT accepts a latch with its reset tied off. An older IHP library (Fault's
@@ -98,7 +143,7 @@ violations.
 | E4 `sift_patterns` | by design not a signoff check: sipath generates patterns from signoff's netlist, after signoff. `sift_replay` fails the run on any mismatch; its verdict line comes with F6 |
 | F3 pattern model with X; F4 STIL and testbench writers | done: patterns at the pins (load and unload per chain in shift order, inputs and expected outputs; X for chain padding, masked and unused outputs, the scan-outs during capture). `sift_replay` writes `patterns/<top>.stil` (IEEE 1450: signals, scan chains with inversions, one waveform table, load_unload with Shift and capture procedures) and `patterns/sift_tb.v` with its data, then replays exactly those. The STIL, expanded into cycles by an independent reader and simulated on the routed netlist with the PDK's models: gcd8 1,333 cycles and dftbad 458, picorv32's first 20 patterns 33,536 cycles (its STIL has all 2,954: 11 MB), no mismatch; one flipped scan-out bit and one flipped output caught at their cycles. Verilator 5.032 needs `-fno-life -fno-life-post` for the testbench's counters (found here) |
 | B1/B2 design rules and test-mode fixes, faulty-design suite | rules judged with test mode's constants (propagated through Liberty); fixes for internal set/reset, clock gates (sky130 dlclkp swapped for sdlclkp), divided clocks (test clock mux), latches, macro outputs; rules re-run on the fixed netlist; test view and equivalence handle clock gates (enable folded into the next state), latches and macros. Unit suite: one design with every fixable structure, fixed, its test view and equivalence lined up. dftbad (RTL with an internal reset, a clock gate from synthesis, a divided clock and latches): four fixes, then signoff passes (DRC, LVS, setup, hold, slew/cap/fanout, `sift_chain`, `sift_equiv` over 26 flip-flops and 8 latches with clocks matched through the clock gate and the divider, `sift_timing` shift +6.07 / capture +5.00 ns), 98.64 % coverage in 16 patterns, replay 16/16 on Verilator and Icarus. With `fix: false`, sift_prep stops on the four findings. Macro blocking is unit-tested only (the example has no macro) |
-| F6 report section, verdict lines | done: `sift_report.md`/`.html` from `sift_replay`: DFT verdict (design rules, three checks, coverage, replay; any failure fails it), limits, fixes and findings, chains, test-mode timing, coverage by fault class (Quaigh proves the undetected ones untestable but does not list them, so no breakdown by hierarchy yet), test time and data volume. A separate page: sipath has no plugin hook for report sections |
+| F6 report section, verdict lines | done: `sift_report.md`/`.html` from `sift_replay`: DFT verdict (design rules, three checks, coverage, replay; any failure fails it), limits, fixes and findings, chains, test-mode timing, coverage by fault class (Quaigh proves the undetected ones untestable but does not list them, so no breakdown by hierarchy yet), test time and data volume. A separate page at first: sipath had no plugin hook for report sections (since shalan/sipath#238 the DFT section and the checks are in sipath's own report and verdict) |
 | C3 scan-enable buffering | done in M0 (picorv32: WNS +11.46 ns after stitching, was −19 ns) |
 
 ## M0 (foundation) — 2026-12-10
@@ -128,7 +173,8 @@ Results:
 
 Open in M0:
 
-- picorv32 end to end, compared with difetto (98.52 %, 2,447 patterns).
+- picorv32 end to end, compared with difetto (98.52 %, 2,447 patterns): done in M1 (99.06 % in one chain), and since
+  with several chains and compression (M2, M4).
 - Explain difetto's +115 % power on picorv32.
 
 ## Found while building M2
@@ -166,7 +212,7 @@ Open in M0:
   TAP's own scan enable was 0. The test-clock bypass fix (dftbad's divided clock) took the raw clock port, which
   TCK does not reach under SCAN; under `access: both` it takes the core clock net behind the SCAN mux.
 - CTS (TritonCTS) found one sink on the clock port (the SCAN clock mux) and built no tree; signoff then failed
-  max fanout (29 flops on the mux). A plugin cannot tell sipath's `cts` where a tree starts (SIPATH_ISSUES 12).
+  max fanout (29 flops on the mux). A plugin could not tell sipath's `cts` where a tree starts (SIPATH_ISSUES 12, fixed by shalan/sipath#227).
 
 - The plan said to port the TAP from Fault. Fault's TAP (`JTAGStrings.swift`, `tap_top`) is the OpenCores JTAG TAP,
   LGPL-2.1, inside an Apache-2.0 file. SiFT's TAP and cells are written from the standard instead
@@ -190,7 +236,7 @@ Open in M0:
 
 ## Found while building M1
 
-- Not filed yet (SIPATH_ISSUES.md 9 to 11): no hook for a plugin's report section or verdict lines; a step that
+- Filed later as shalan/sipath#219 to shalan/sipath#221, all fixed (SIPATH_ISSUES.md 9 to 11): no hook for a plugin's report section or verdict lines; a step that
   re-runs with identical outputs still re-runs everything after it; `from . import x` made every SiFT step's
   fingerprint cover all of SiFT, so a report change re-ran picorv32's layout (SiFT now loads its modules by name).
 - Verilator 5.032 loses updates to a counter in a timed `initial` block at -O3 (the testbench's mismatch count read
@@ -203,7 +249,7 @@ Open in M0:
   leaves shift mode timing functional paths. Shift mode now cuts the scan flops' functional data pins.
 - picorv32 with scan-enable buffering fails sipath signoff on one net: a placement repeater (`wire3365`, sipath's,
   present without SiFT too) drives 10 loads, routing adds an antenna diode, 11 > max fanout 10, and post-route
-  repair leaves it. Filed as shalan/sipath#190 (open).
+  repair leaves it. Filed as shalan/sipath#190, fixed by shalan/sipath#234.
 
 ## Found while building M0: SiFT items
 

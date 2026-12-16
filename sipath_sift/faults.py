@@ -6,7 +6,7 @@ cell carries two faults, stuck-at 0 and stuck-at 1: an output pin's on the net i
 input pin's on that pin alone. A cell of the two-phase view (``<top>_phase``, instantiated twice) is one cell: its
 faults are injected into both copies.
 
-``classify`` simulates the patterns on all faults at once per fault (one bit per pattern) and sorts the faults
+``classify`` simulates every pattern at once (one bit per pattern), fault by fault, and sorts the faults
 nobody detects:
 
 * ``chain``: the chain test finds it, not the capture patterns: a net of a clock tree, an asynchronous set
@@ -326,7 +326,6 @@ class Circuit:
         for i, g in enumerate(self.gates):
             for n in g.ins:
                 self.fanout[n].append(i)
-        self.undriven = [n for n in range(len(self.names)) if n not in self.level and n not in inputs]
         self.input_nets = inputs
         self.out_nets = {self.nets[p] for p in self.outputs if p in self.nets}
 
@@ -666,7 +665,8 @@ done
 """
 
 
-def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None, examples: dict | None = None) -> dict:
+def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None, examples: dict | None = None,
+          name: str = "sift_faults_sat") -> dict:
     """{fault index: "redundant" | "undetected" | "aborted"} by ABC's SAT on each fault's miter. ``examples``:
     filled with {fault index: {input: 0/1}} for each testable fault, ABC's satisfying assignment of the inputs in
     its cone (a pattern that detects it, whatever the other inputs are)."""
@@ -674,7 +674,7 @@ def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None, ex
     if not faults:
         return {}
     where = c.where()
-    d = ctx.path("sift_faults_sat")
+    d = ctx.path(name)
     os.makedirs(d, exist_ok=True)
     files = []
     for k, f in faults:
@@ -686,7 +686,7 @@ def prove(ctx, c: Circuit, faults: list, conflicts: int = 100000, image=None, ex
     with open(script, "w") as fh:
         fh.write(ABC_SCRIPT.format(conflicts=int(conflicts),
                                    cex="; write_cex -n ${f%.blif}.cex" if examples is not None else ""))
-    out = run_tool(ctx, ["sh", script, *files], ctx.path("sift_faults_sat.log"), image=image)
+    out = run_tool(ctx, ["sh", script, *files], ctx.path(f"{name}.log"), image=image)
     res = {}
     for line in out.splitlines():
         m = re.match(r"\S*/f(\d+)\.blif: (.*)", line.strip())
@@ -727,11 +727,12 @@ def classify(c: Circuit, inputs: list[str], patterns: list[str], held: dict, mas
     faults = c.sites()
     masks = []
     held_nets = {n for h in held for n in c.named(h)}
+    held_nets |= {n for n in c.const_assign if c.names[n].startswith("sift_ci_")}  # scan-in bits the TAP fixes
     masked = {n for m in masked_nets for n in c.named(m)}
     k_all = constants(c)
     k_design = constants(c, free=held_nets)
     obs_free = observable(c, None, masked)
-    obs_design = observable(c, k_design)
+    obs_design = observable(c, k_design, masked)  # the design's logic alone: masked outputs still count
     obs_all = observable(c, k_all)
     masked_obs = observable(c, k_all, masked)
     k_shift = obs_shift = None
@@ -972,7 +973,7 @@ def grade(ctx, lib, g, chain_cells, held: dict, se: str, masked, inputs, pattern
                 cf = Circuit(fh.read(), lib)
             idx = {(f[0], f[2], f[4]): f for f in cf.sites()}
             again = [(k, idx[(f[0], f[2], f[4])]) for k, f in red if (f[0], f[2], f[4]) in idx]
-            for k, r in prove(ctx, cf, again, conflicts=conflicts, image=image).items():
+            for k, r in prove(ctx, cf, again, conflicts=conflicts, image=image, name="sift_faults_sat_full").items():
                 if r == "undetected":
                     res[k] = "undetected"
                     lost_to_codec.add(k)

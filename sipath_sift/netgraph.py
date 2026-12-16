@@ -33,7 +33,6 @@ class Graph:
         for bit, d in self.port_dir.items():
             n = self.net(bit)
             (self.drivers if d == "input" else self.loads)[n].append(Pin("", bit))
-        self.unknown_cells: set[str] = set()
         for i in mod.instances:
             c = lib.get(i.cell)
             for pin, net in i.conns.items():
@@ -107,8 +106,9 @@ class Graph:
                 continue
             if c is not None and c.tie_value is not None:
                 return c.tie_value ^ inv, False
-            if c is not None and c.pins.get(d.pin.split("[")[0], {}).get("function", "").strip() in ("0", "1"):
-                return int(c.pins[d.pin]["function"].strip()) ^ inv, False
+            fn = c.pins.get(d.pin.split("[")[0], {}).get("function", "").strip() if c is not None else ""
+            if fn in ("0", "1"):
+                return int(fn) ^ inv, False
             return d, inv
         return None, inv
 

@@ -65,6 +65,7 @@ python3 -m sipath run examples/gcd8_sift.yaml runs/gcd8_sift -v
 | `examples/dftbad_sift.yaml` | a design with one of each fixable design-rule problem |
 | `examples/mixclk_sift.yaml` | two clocks on both edges, lockup latches |
 | `examples/gcd8_jtag_sift.yaml` | boundary scan, a TAP and the chains through JTAG |
+| `examples/gcd8_cmp_sift.yaml` | scan compression: four chains behind one pin pair, the LFSR and X-masking |
 | `examples/picorv32_sift.yaml` | a 1,596-flop CPU in one chain (the comparison with difetto); the guide's [chain section](#chains) shows its several-chain setup |
 
 ## Add SiFT to a design
@@ -617,7 +618,8 @@ older sipath ignores the checks and leaves the section out.
 **Metrics** (`sift_*` in every attempt, so sipath's tables and scores see them):
 
 - `sift_drc_errors`, `sift_drc_warnings`;
-- `sift_chain_max_length`, `sift_scan_wl_um`, `sift_unchained`;
+- `sift_chain_max_length`, `sift_scan_wl_um` (`sift_unchained`, the scannable flops left out of the chains, is
+  an output of `sift_stitch`, not a metric);
 - `sift_patterns` (after compaction), `sift_coverage` (Quaigh's figure);
 - `sift_test_coverage`, `sift_fault_coverage`, `sift_faults_untestable`, `sift_faults_missed` (SiFT's grading);
 - `sift_patterns_quaigh` (Quaigh's count before compaction);

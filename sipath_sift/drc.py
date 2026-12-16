@@ -21,7 +21,8 @@ all of it transparent with test mode at 0:
 
 Other rules: ``async_input`` (a set/reset from an input: held inactive, info), ``non_scannable`` (warning),
 ``black_box`` (no Liberty view: error), ``undriven`` (warning), ``comb_loop`` (error), ``x_output``
-(a macro output on a primary output: error; mask the output).
+(a macro output on a primary output: error; mask the output), ``excluded`` (a flip-flop left out of the chains by
+``extensions.sift.exclude``: warning).
 """
 from __future__ import annotations
 
@@ -390,8 +391,8 @@ def check(g: Graph, clock_ports: list[str], exclude: list[str], se: str = "scan_
             elif kind == "cell":
                 act(("bypass", net), (inst.name, pin))
             else:
-                add("clock_internal", "error", f"clock of {inst.name} is {kind} {what if what is not None else ''}"
-                    "in test mode".replace("  ", " "))
+                add("clock_internal", "error", f"clock of {inst.name} is {kind}"
+                    f"{'' if what is None else ' ' + str(what)} in test mode")
         for expr in (c.seq.clear, c.seq.preset):
             if not expr.strip():
                 continue

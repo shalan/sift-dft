@@ -179,7 +179,7 @@ def insert(mod, block, clocks: list[str], slow: str, tm: str, se: str, at_speed:
         mod.wires.append(ren[n])
         return ren[n]
 
-    cells, flops = [], 0
+    cells = []
     j = 0
     for i in block.instances:
         name = i.name if i.name.startswith(PREFIX) else f"{PREFIX}{j}"
@@ -219,9 +219,8 @@ def pulse_testbench(top: str, ports, rec: dict, tm: str, se: str, holds: dict[st
     conns = []
     for p in ports:
         rng = f" [{p.lsb + p.width - 1}:{p.lsb}]" if p.width else ""
-        nm = p.name if not p.width else p.name
-        L.append(f"  wire{rng} {_vid(nm)};")
-        conns.append(f".{_vid(nm)}({_vid(nm)})")
+        L.append(f"  wire{rng} {_vid(p.name)};")
+        conns.append(f".{_vid(p.name)}({_vid(p.name)})")
         if p.direction != "input":
             continue
         for b in p.bits():

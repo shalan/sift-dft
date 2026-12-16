@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 
-from sipath.liberty import parse_function, variables
+from sipath.liberty import parse_function
 
 from .cut import _verilog_expr
 

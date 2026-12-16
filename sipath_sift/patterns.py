@@ -369,8 +369,8 @@ def _ref(bit: str) -> str:
 
 def testbench(mod: Model, g) -> str:
     """A self-checking Verilog testbench applying the model's cycles to ``mod.top`` (any Verilog simulator):
-    ``+sift_dir=<data directory>`` (default .), ``+sift_start=<first pattern>`` (default 0), ``+sift_np=<patterns>`` (default
-    all from sift_start). Prints SIFT_FAIL lines and one SIFT_RESULT line."""
+    ``+dir=<data directory>`` (default .), ``+start=<first pattern>`` (default 0), ``+np=<patterns>`` (default all
+    from start). Prints SIFT_FAIL lines and one SIFT_RESULT line."""
     P = mod.period
     nc, L, n = len(mod.chains), mod.L, len(mod.patterns)
     nsi, nso = len(mod.si_pins), len(mod.so_pins)

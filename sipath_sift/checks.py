@@ -66,7 +66,7 @@ def sift_equiv(ctx, summary):
     if not before or not os.path.isfile(before):
         return {"pass": False, "reason": f"the netlist before DFT is missing ({before})"}
     ports = db_["ports"]
-    created = set(ports.get("created") or [])
+    created = set(ports.get("created") or []) | set(ports.get("used") or [])  # used: spare ports sift_prep took
     if access.virtual(db_):  # internal test ports: ports of the access view, held as created ones
         created |= {ports["se"], *ports["si"], *ports["so"]} | {ports[k] for k in ("shift_clock", "at_speed")
                                                                if ports.get(k)}

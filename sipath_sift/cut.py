@@ -74,8 +74,8 @@ def _verilog_expr(tree, pin_ref) -> str:
 def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str], top: str = "sift_cut",
           sort_ports: bool = False, async_outputs: bool = False, latches: str = "transparent",
           macros: str = "zero", edges: bool = False, clocks=()) -> tuple[str, CutMap]:
-    """The cut netlist text and its map. ``ff_order``: the scan flip-flops (chain order); any other flip-flop or
-    black box is an error. A flip-flop behind clock gates keeps its state unless every gate's enable (or test
+    """The cut netlist text and its map. ``ff_order``: the scan flip-flops (chain order); any other flip-flop (but
+    one held in clear or preset, and the chains' JTAG lock-up latches) or black box is an error. A flip-flop behind clock gates keeps its state unless every gate's enable (or test
     enable) is on. ``latches``: "transparent" (test mode: each latch's enable must be constant-active with
     ``holds``, its output is its data) or "state" (latches listed in ``ff_order`` are cut like flip-flops: the next
     state is the data while enabled). ``macros``: "zero" (outputs 0: blocked in test mode) or "cut" (outputs become

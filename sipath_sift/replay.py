@@ -47,11 +47,6 @@ def cell_models(ctx) -> list[str]:
     return prim + rest
 
 
-def _write_mem(path: str, words: list[str]):
-    with open(path, "w") as fh:
-        fh.write("\n".join(words) + "\n")
-
-
 def _write_data(d: str, files: dict[str, str]):
     os.makedirs(d, exist_ok=True)
     for name, text in files.items():
@@ -139,7 +134,7 @@ def _jtag_scan(ctx, db_: dict, mdl, g: Graph, net: str, top: str, out_dir: str, 
         return {"replayed": 0, "failed": 0, "reason": f"inputs without a boundary cell take part in capture: "
                 f"{loose[:5]} (the SVF cannot set them)"}
     tdf = getattr(mdl, "kind", "") == "transition"
-    streams = jtag.scan_streams(mdl, cells, ports, outputs=not tdf)
+    streams = jtag.scan_streams(mdl, cells, outputs=not tdf)
     tck = float(config.settings(ctx.design)["tap"]["tck_period"])
     ir, idle, fast, window = jtag.SCAN_IR, 0, {}, None
     if tdf:
@@ -358,7 +353,8 @@ def _report(ctx, db_: dict, res: dict, mdl, files: dict) -> dict:
 def sift_replay(ctx):
     """Replay the patterns through the routed gate-level netlist: shift in and out of the real chains, compare
     outputs and scan-outs. Every pattern on Verilator (cell models from Liberty), a sample on Icarus (the PDK's
-    cell models); or every pattern on Icarus. Fails on any mismatch."""
+    cell models); or every pattern on Icarus. A mismatch fails the run's verdict (a required check), not the
+    step, so its report and patterns are still written."""
     s = config.settings(ctx.design)
     pats_path = ctx.ancestor_output("patterns") if s["enable"] else None
     if not pats_path:
@@ -422,19 +418,20 @@ def sift_replay(ctx):
         res["icarus_sample"] = ic
         failed += ic["failed"]
         fails += [f"icarus: {f}" for f in ic["first_failures"]]
-    if db_.get("jtag"):
+    jsample = 8 if r.get("jtag_sample") is None else int(r["jtag_sample"])  # 0: every pattern
+    if db_.get("jtag"):  # the TAP and the boundary register, with or without the chains behind it
         res["jtag"] = _jtag_selftest(ctx, db_, g, real, top, float(r.get("period") or 100))
+        if res["jtag"]["failed"] or not res["jtag"]["checks"]:
+            failed += 1
+            fails.insert(0, f"JTAG self-test: {res['jtag']['failed']} of {res['jtag']['checks']} checks failed: "
+                            f"{res['jtag']['fails'][:3]}")
     if (db_.get("stitch") or {}).get("jtag_scan"):
-        res["jtag_scan"] = _jtag_scan(ctx, db_, mdl, g, real, top, out_dir, int(r.get("jtag_sample") or 8))
+        res["jtag_scan"] = _jtag_scan(ctx, db_, mdl, g, real, top, out_dir, jsample)
         js = res["jtag_scan"]
         if js.get("failed") or not js.get("replayed"):
             failed += 1
             fails.insert(0, f"patterns through JTAG: {js.get('failed')} of {js.get('replayed')} failed "
                             f"{js.get('reason', '')}".strip())
-        if res["jtag"]["failed"] or not res["jtag"]["checks"]:
-            failed += 1
-            fails.insert(0, f"JTAG self-test: {res['jtag']['failed']} of {res['jtag']['checks']} checks failed: "
-                            f"{res['jtag']['fails'][:3]}")
     if db_.get("occ"):  # with access: jtag on the access view: its test ports are the TAP's nets cut to ports
         res["occ"] = _occ_pulse(ctx, db_, g, net, top, float(r.get("period") or 100))
         oc = res["occ"]
@@ -448,7 +445,7 @@ def sift_replay(ctx):
         res["transition"] = tr
         if (db_.get("stitch") or {}).get("jtag_scan") and db_.get("occ") and tmdl is not None and tmdl.patterns:
             tr["jtag_scan"] = js = _jtag_scan(ctx, db_, tmdl, g, real, top, os.path.dirname(tr["stil"]),
-                                              int(r.get("jtag_sample") or 8), "_tdf")
+                                              jsample, "_tdf")
             if js.get("failed") or not js.get("replayed"):
                 failed += 1
                 fails.insert(0, f"transition patterns through JTAG (SCAN_AS): {js.get('failed')} of "

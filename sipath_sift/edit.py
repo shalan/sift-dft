@@ -91,7 +91,6 @@ class Editor:
         for i in mod.instances:
             self.names.update(i.conns.values())
         self.insts = {i.name: i for i in mod.instances}
-        self.added: list[str] = []
 
     def fresh(self, base: str) -> str:
         base = re.sub(r"[^A-Za-z0-9_]", "_", f"{self.prefix}{base}")
@@ -111,7 +110,6 @@ class Editor:
         name = self.fresh(base)
         inst = self.mod.inst(name, cell, **conns)
         self.insts[name] = inst
-        self.added.append(name)
         return name
 
     def input(self, name: str) -> str:

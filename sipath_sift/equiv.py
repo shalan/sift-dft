@@ -197,6 +197,9 @@ def run(ctx, gold_path: str, gate_path: str, top: str, lib, std_liberty: str, ga
         return {"pass": True, "method": "outputs (miter)", "internal_names_differing": len(unproven), **_brief(res)}
     if "timeout" in text.lower() and "model found" not in text:
         return {"pass": False, "inconclusive": True, "reason": f"the miter timed out after {timeout} s", **_brief(res)}
+    if "model found" not in text:  # Yosys stopped before the proof (an error, no log): no answer, not a difference
+        err = next((ln.strip() for ln in text.splitlines() if ln.startswith("ERROR")), "no proof in the log")
+        return {"pass": False, "inconclusive": True, "reason": f"the miter did not run: {err} ({log2})", **_brief(res)}
     diff = [name_of(n, res["map"]) for n in differing(text)]
     return {"pass": False, "reason": "the final netlist differs from the netlist before DFT"
             + (f" at {diff[:5]}" if diff else "") + f" (counterexample: {log2})", "log": log2,

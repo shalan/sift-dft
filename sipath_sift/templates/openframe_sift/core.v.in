@@ -7,10 +7,10 @@
 module {{core}} (
   input  wire                clk,
   input  wire                rst_n,
-  input  wire [{{inputs_w}}:0] in,
+  input  wire [{{inputs_m1}}:0] in,
   output reg  [{{outputs_m1}}:0] out
 );
-  reg [{{inputs_w}}:0] q;
+  reg [{{inputs_m1}}:0] q;
   integer k;
   always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
