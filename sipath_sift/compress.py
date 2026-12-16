@@ -81,6 +81,7 @@ def lfsr_run(plan: dict, taps: list[list[int]], streams: list, S: int) -> list[l
     (the result then XORs them, as GF(2) linear forms). ``taps``: each chain's three stages, in chain order."""
     n, poly, inject = plan["bits"], plan["poly"], plan["inject"]
     s, out = [0] * n, []
+    falling = plan.get("falling_heads", ())
     for t in range(S):
         out.append([s[a] ^ s[b] ^ s[c] for a, b, c in taps])
         fb = 0
@@ -89,6 +90,10 @@ def lfsr_run(plan: dict, taps: list[list[int]], streams: list, S: int) -> list[l
         s = [fb] + s[:-1]
         for p, i in enumerate(inject):
             s[i] ^= streams[p][t]
+        # The LFSR advances at the rising edge. Late heads see the new state on the same shift.
+        for k in falling:
+            a, b, c = taps[k]
+            out[-1][k] = s[a] ^ s[b] ^ s[c]
     return out
 
 
