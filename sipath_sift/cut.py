@@ -34,6 +34,7 @@ class CutMap:
     masked: list = field(default_factory=list)
     mi: list = field(default_factory=list)  # [inst.pin] macro outputs cut to sift_mi_<k> (macros="cut")
     mo: list = field(default_factory=list)  # [inst.pin] macro inputs cut to sift_mo_<k>
+    generated_clocks: list = field(default_factory=list)  # clock sources proved by the equivalence miter
     gated: int = 0  # flip-flops behind a clock gate (next state folded with the gate's enable)
     trailing: list = field(default_factory=list)  # [k]: flops capturing on the clock pulse's falling edge (edges)
 
@@ -104,6 +105,7 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
             _vals["c"] = propagate(g, {p: v for p, v in holds.items() if p not in set(clocks)})
         return _vals["c"]
     macro_in: list[tuple[str, str]] = []
+    generated = {}
     has_gates = any((c := lib.get(i.cell)) is not None and c.clock_gate for i in mod.instances)
     order = {n: k for k, n in enumerate(ff_order)}
     # nets and buses to declare
@@ -251,8 +253,12 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
                 gates = []
                 for cp in clk_pins:
                     cn = i.conns.get(cp)
-                    if cn is not None and has_gates:
-                        gates += [x for x in clock_root(g, cn, vals())[3] if not is_occ(x)]
+                    if cn is not None and (has_gates or async_outputs):
+                        kind, root, _, path = clock_root(g, cn, vals())
+                        gates += [x for x in path if not is_occ(x)]
+                        if async_outputs and kind == "cell":
+                            # The structural check pairs the source pins. Prove their logic too.
+                            generated[f"{root.inst}.{root.pin}"] = g.insts[root.inst].conns[root.pin]
                 if gates:
                     cmap.gated += 1
                     ens = []
@@ -315,6 +321,10 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
     ports += [("output", f"sift_ppo_{k}") for k in range(len(ff_order))]
     if async_outputs:
         ports += [("output", f"sift_{name}_{k}") for name in ("clr", "pre") for k in range(len(ff_order))]
+        cmap.generated_clocks = sorted(generated)
+        for k, source in enumerate(cmap.generated_clocks):
+            ports.append(("output", f"sift_clk_{k}"))
+            assigns.append(f"assign sift_clk_{k} = {nm.ref(generated[source])};")
     ports += [("input", f"sift_mi_{k}") for k in range(len(cmap.mi))]
     ports += [("output", f"sift_mo_{k}") for k in range(len(cmap.mo))]
     out = [f"module {top} ({', '.join(n for _, n in ports)});"]

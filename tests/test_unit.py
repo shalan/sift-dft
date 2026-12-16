@@ -430,6 +430,30 @@ class Equivalence(unittest.TestCase):
         r = self.prep(after=SCANNED.replace("SDFR f2 (.CLK(clk)", "SDFR f2 (.CLK(a)"))
         self.assertIn("clock(s) differ", " ".join(r["problems"]))
 
+    def test_generated_clock_is_a_miter_output(self):
+        def gated(text, enable, wire):
+            return text.replace(".CLK(clk)", f".CLK({wire})").replace(
+                "endmodule", f"wire {wire}; AND2 cg (.A(clk), .B({enable}), .X({wire}));\nendmodule")
+        r = self.prep(gated(BEFORE, "a", "gc"), gated(SCANNED, "rst_n", "gc2"))
+        self.assertEqual(r["problems"], [])
+        self.assertEqual(r["map"]["clk"], ["cg.X"])  # shared by two flops, proved once
+        for text, wire in zip(r["texts"], ("gc", "gc2")):
+            self.assertIn("output sift_clk_0;", text)
+            self.assertIn(f"assign sift_clk_0 = {wire};", text)
+        self.assertEqual(equiv.name_of("sift_clk_0", r["map"]), "cg.X (generated clock)")
+
+    def test_missing_recorded_database_fails_signoff(self):
+        from sipath_sift import checks
+        with tempfile.TemporaryDirectory() as d:
+            files = {}
+            ctx = types.SimpleNamespace(ancestor_output=files.__getitem__)
+            for check in (checks.sift_chain, checks.sift_equiv, checks.sift_timing):
+                files.clear()
+                self.assertIn("skipped", check(ctx, {}))
+                files["sift_db"] = os.path.join(d, "missing.json")
+                self.assertFalse(check(ctx, {})["pass"])
+                self.assertIn("missing.json", check(ctx, {})["reason"])
+
     def test_counterexample_table(self):
         log = "  Signal Name   Dec  Hex  Bin\n  \\gold_sift_ppo_1   0  0  0\n  \\gate_sift_ppo_1   1  1  1\n" \
               "  \\gold_sift_po_0   1  1  1\n  \\gate_sift_po_0   1  1  1\n"
@@ -472,6 +496,19 @@ class TestModeSdc(unittest.TestCase):
         self.assertTrue(text.startswith(self.SDC.rstrip()))
         self.assertIn("set_case_analysis 0 [get_ports scan_en]", text)
         self.assertIn("set_output_delay 2 -clock core [get_ports {scan_out_0}]", text)
+
+    def test_capture_override_only_retimes_the_test_domain(self):
+        text = testsdc.capture(self.DB, self.SDC, 0.2, 2.0)
+        self.assertIn("-name core -period 2.0 [get_ports clk]", text)
+        self.assertIn("create_clock -period 25 [get_ports {slow}]", text)
+        self.assertIn("set_output_delay 0.4 -clock core", text)
+        self.assertIn("set_clock_uncertainty 0.1", text)
+        occ = dict(self.DB, occ={"domains": [{"clock": "clk"}], "at_speed": "fast"})
+        self.assertIn("-period 2.0", testsdc.capture(occ, self.SDC, 0.2, 2.0))
+        for sdc in [self.SDC.replace("10.0", "$period"), self.SDC + self.SDC,
+                    self.SDC.replace("10.0", "10.0 -waveform {0 5}"), self.SDC.replace("clk]", "other]")]:
+            with self.assertRaisesRegex(ValueError, "at_speed.period"):
+                testsdc.capture(self.DB, sdc, 0.2, 2.0)
 
     def test_shift_keeps_the_port_environment(self):
         sdc = self.SDC + "set_load 0.02 [all_outputs]\n  set_driving_cell -lib_cell buf_2 [all_inputs]\nset_max_fanout 8 [current_design]\nset_input_delay 2 -clock core [get_ports a]\n"

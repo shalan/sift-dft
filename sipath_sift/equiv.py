@@ -11,7 +11,8 @@ function of the primary inputs and the flip-flops' states, with scan enable
 and the scan-in ports held at 0 and the scan-out ports left out. Clocks are
 compared structurally: each flip-flop's clock pin must trace back, through
 buffers, inverters and the same clock gates, to the same port with the same
-polarity.
+polarity. For a clock rooted in logic the proof also compares that logic's
+output, even when Yosys falls back to the output-only miter.
 
 That is register correspondence, so it proves sequential equivalence from
 any common state; it is exact for what DFT and layout repair are allowed to
@@ -140,22 +141,26 @@ def prepare(gold: Graph, gate: Graph, gate_holds: dict[str, int], gate_masks: li
     if m0.mi != m1.mi or m0.mo != m1.mo:
         res["problems"].append(f"macro pins differ: {sorted(set(m0.mi + m0.mo) ^ set(m1.mi + m1.mo))[:6]}")
     c0, c1 = clock_sources(gold, f0), clock_sources(gate, f0, gate_holds)
+    if m0.generated_clocks != m1.generated_clocks:
+        res["problems"].append("generated clock sources differ")
     bad = [n for n in c0 if c0[n] != c1.get(n)]
     if bad:
         res["problems"].append(f"{len(bad)} flip-flop clock(s) differ, e.g. {bad[0]}: {c0[bad[0]]} before, "
                                f"{c1[bad[0]]} after")
     res["clocks"] = sorted(set(c1.values()))
     res["texts"] = (t0, t1)
-    res["map"] = {"pi": m0.pi, "po": m0.po, "ff": f0, "mi": m0.mi, "mo": m0.mo}
+    res["map"] = {"pi": m0.pi, "po": m0.po, "ff": f0, "mi": m0.mi, "mo": m0.mo, "clk": m0.generated_clocks}
     return res
 
 
 def name_of(cut_net: str, cmap: dict) -> str:
     """A cut port's design name (sift_ppo_12 -> the flop's next state, ...)."""
-    m = re.match(r"\\?sift_(pi|po|ppi|ppo|clr|pre|mi|mo)_(\d+)", cut_net.split("_gold")[0].split("_gate")[0])
+    m = re.match(r"\\?sift_(pi|po|ppi|ppo|clr|pre|mi|mo|clk)_(\d+)", cut_net.split("_gold")[0].split("_gate")[0])
     if not m:
         return cut_net
     kind, k = m.group(1), int(m.group(2))
+    if kind == "clk":
+        return cmap[kind][k] + " (generated clock)"
     if kind in ("pi", "po"):
         return cmap[kind][k]
     if kind in ("mi", "mo"):

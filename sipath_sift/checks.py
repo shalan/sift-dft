@@ -12,10 +12,11 @@ from .steps import library, liberty_files, trace_all
 
 def _sift_db(ctx):
     try:
-        db_ = sdb.from_ctx(ctx)
-    except RuntimeError:
-        return None
-    return db_
+        return sdb.from_ctx(ctx), None
+    except sdb.NoProducer:
+        return None, {"pass": True, "skipped": "no SiFT steps in this flow"}
+    except (RuntimeError, OSError, ValueError) as exc:
+        return None, {"pass": False, "reason": f"cannot read SiFT database: {exc}"}
 
 
 def final_netlist(ctx) -> str:
@@ -35,9 +36,9 @@ def view_netlist(ctx, db_: dict, path: str | None = None) -> str:
 def sift_chain(ctx, summary):
     """Every scan chain traced on the final netlist from its scan-in to its scan-out port, cell for cell as
     sift_stitch recorded it (skipped in a flow without SiFT)."""
-    db_ = _sift_db(ctx)
-    if db_ is None:
-        return {"pass": True, "skipped": "no SiFT steps in this flow"}
+    db_, result = _sift_db(ctx)
+    if result:
+        return result
     if not db_.get("chains"):
         return {"pass": True, "skipped": "no chains stitched"}
     g = Graph.read(view_netlist(ctx, db_), ctx.design.top, library(ctx))
@@ -59,9 +60,9 @@ def sift_equiv(ctx, summary):
     computed: flip-flops and latches matched by name, every next state, clear, preset, output and macro input
     proven equal (Yosys), every clock traced to the same port through the same clock gates (skipped in a flow
     without SiFT)."""
-    db_ = _sift_db(ctx)
-    if db_ is None:
-        return {"pass": True, "skipped": "no SiFT steps in this flow"}
+    db_, result = _sift_db(ctx)
+    if result:
+        return result
     before = db_.get("netlist_before")
     if not before or not os.path.isfile(before):
         return {"pass": False, "reason": f"the netlist before DFT is missing ({before})"}
@@ -117,12 +118,18 @@ def sift_timing(ctx, summary):
     design SDC with scan enable 0); setup and hold, and slew/capacitance/fanout limits when signoff requires drv
     (skipped without SiFT)."""
     from sipath import signoff
-    db_ = _sift_db(ctx)
-    if db_ is None:
-        return {"pass": True, "skipped": "no SiFT steps in this flow"}
+    db_, result = _sift_db(ctx)
+    if result:
+        return result
     if not db_.get("chains"):
         return {"pass": True, "skipped": "no chains stitched"}
-    s = config.settings(ctx.design)["timing"]
+    settings = config.settings(ctx.design)
+    s = settings["timing"]
+    override = settings["at_speed"].get("period")
+    transition = settings["atpg"].get("transition")
+    modes = s.get("modes") or ["shift", "capture"]
+    if transition and "capture" not in modes:
+        return {"pass": False, "reason": "transition patterns require capture in timing.modes"}
     d = ctx.design
     with open(d.signoff_sdc or d.sdc) as fh:
         design_sdc = fh.read()
@@ -142,13 +149,17 @@ def sift_timing(ctx, summary):
     required = summary.get("required") if isinstance(summary, dict) else None
     judged = ["setup", "hold"] + (["drv"] if required is None or "drv" in required else [])
     out, failures = {"pass": True, "judged": judged}, []
-    for mode in s.get("modes") or ["shift", "capture"]:
+    for mode in modes:
         if mode == "shift":
             cells = [c for ch in db_["chains"] for c in ch["cells"]]
             text, period = testsdc.shift(db_, inputs, outputs, design_sdc, s.get("shift_period"), io,
                                          testsdc.data_pins(g, cells))
         else:
-            text, period = testsdc.capture(db_, design_sdc, io), None
+            period = float(override) if override is not None and (transition or db_.get("occ")) else None
+            try:
+                text = testsdc.capture(db_, design_sdc, io, period)
+            except ValueError as exc:
+                return {**out, "pass": False, "reason": f"capture: {exc}"}
         sdc = ctx.path(f"sift_{mode}.sdc")
         with open(sdc, "w") as fh:
             fh.write(text)

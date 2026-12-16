@@ -48,12 +48,16 @@ def save(ctx, db: dict) -> str:
     return path
 
 
+class NoProducer(RuntimeError):
+    """No SiFT step in this ancestry. A missing recorded file is a separate error."""
+
+
 def from_ctx(ctx) -> dict:
     """The nearest ``sift.json`` up the attempt's chain."""
     try:
         path = ctx.ancestor_output("sift_db")
     except KeyError:
-        raise RuntimeError("no sift_prep in this step's chain: list sift_prep after synth in the flow") from None
+        raise NoProducer("no sift_prep in this step's chain: list sift_prep after synth in the flow") from None
     if not os.path.isfile(path):
         raise RuntimeError(f"sift.json of an earlier step is missing: {path}")
     return load(path)
