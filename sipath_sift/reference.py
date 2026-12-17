@@ -88,7 +88,10 @@ def checks() -> str:
     out = ["## Signoff checks", "",
            "Registered as required: sipath's `signoff` runs them with its own checks and fails on any.", "",
            "| check | what it proves |", "|---|---|"]
-    out += [f"| `{n}` | {_cell(_doc(fn))} |" for n, fn in sorted(registry.CHECKS.items()) if n.startswith("sift_")]
+    for name, check in sorted(registry.CHECKS.items()):
+        if name.startswith("sift_"):
+            fn = getattr(check, "fn", check)  # SignoffCheck in newer SiPath, the function itself in older versions
+            out.append(f"| `{name}` | {_cell(_doc(fn))} |")
     return "\n".join(out + [""])
 
 
