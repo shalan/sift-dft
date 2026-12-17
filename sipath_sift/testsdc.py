@@ -39,10 +39,15 @@ def environment(sdc_text: str) -> list[str]:
     return [m.group(0).strip() for m in _ENVIRONMENT.finditer(sdc_text)]
 
 
+def _join_continuations(sdc: str) -> str:
+    """Read a continued Tcl command as one line for both clock discovery and retiming."""
+    return sdc.replace("\\\n", " ")
+
+
 def design_clocks(sdc_text: str) -> list[dict]:
     """create_clock statements with a literal period: [{name, period, ports}]."""
     out = []
-    for m in _CLOCK.finditer(sdc_text):
+    for m in _CLOCK.finditer(_join_continuations(sdc_text)):
         args = m.group("args")
         per = _PERIOD.search(args)
         if not per:
@@ -129,7 +134,7 @@ def retime_capture(sdc: str, clocks: list[str], period: float) -> str:
     """Change only the test domain's literal period. Do not guess at complex Tcl or waveform edges."""
     if not math.isfinite(period) or period <= 0:
         raise ValueError("at_speed.period must be positive and finite")
-    sdc = sdc.replace("\\\n", " ")
+    sdc = _join_continuations(sdc)
     matches = []
     for m in _CLOCK.finditer(sdc):
         ports = [p for group in _PORTS.findall(m["args"]) for p in group.strip('{}"').split()]
