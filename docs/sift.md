@@ -525,8 +525,10 @@ whole flow:
 
 ## Signoff checks
 
-The three checks are registered as required, so sipath's `signoff` fails on any
-of them. Each is skipped in a flow without SiFT.
+All three checks are required when the selected flow uses SiFT. If no
+ancestor produced a SiFT database, each check reports `applicable: false`
+and a skip reason. A missing or unreadable recorded database fails the
+checks. A database with no stitched chains fails `sift_chain` and `sift_timing`.
 
 | check | proves | fails when |
 |---|---|---|
