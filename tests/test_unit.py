@@ -474,10 +474,21 @@ class Equivalence(unittest.TestCase):
             ctx = types.SimpleNamespace(ancestor_output=files.__getitem__)
             for check in (checks.sift_chain, checks.sift_equiv, checks.sift_timing):
                 files.clear()
-                self.assertIn("skipped", check(ctx, {}))
+                self.assertEqual(check(ctx, {}), {"pass": True, "applicable": False,
+                                                  "skipped": "no SiFT steps in this flow"})
                 files["sift_db"] = os.path.join(d, "missing.json")
                 self.assertFalse(check(ctx, {})["pass"])
                 self.assertIn("missing.json", check(ctx, {})["reason"])
+
+    def test_recorded_design_without_stitched_chains_fails_chain_and_timing(self):
+        from sipath_sift import checks, db
+        with tempfile.TemporaryDirectory() as d:
+            ctx = types.SimpleNamespace(outputs={}, path=lambda name: os.path.join(d, name))
+            ctx.ancestor_output = ctx.outputs.__getitem__
+            db.save(ctx, db.new(types.SimpleNamespace(name="top", top="top")))
+            for check in (checks.sift_chain, checks.sift_timing):
+                with self.subTest(check=check.__name__):
+                    self.assertEqual(check(ctx, {}), {"pass": False, "reason": "no chains stitched"})
 
     def test_counterexample_table(self):
         log = "  Signal Name   Dec  Hex  Bin\n  \\gold_sift_ppo_1   0  0  0\n  \\gate_sift_ppo_1   1  1  1\n" \

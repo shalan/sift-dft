@@ -1,4 +1,4 @@
-"""SiFT's signoff checks: sift_chain and sift_equiv (required; both skip in a flow without SiFT)."""
+"""Required scan-chain, equivalence and timing checks for flows using SiFT."""
 from __future__ import annotations
 
 import os
@@ -14,7 +14,7 @@ def _sift_db(ctx):
     try:
         return sdb.from_ctx(ctx), None
     except sdb.NoProducer:
-        return None, {"pass": True, "skipped": "no SiFT steps in this flow"}
+        return None, {"pass": True, "applicable": False, "skipped": "no SiFT steps in this flow"}
     except (RuntimeError, OSError, ValueError) as exc:
         return None, {"pass": False, "reason": f"cannot read SiFT database: {exc}"}
 
@@ -40,7 +40,7 @@ def sift_chain(ctx, summary):
     if result:
         return result
     if not db_.get("chains"):
-        return {"pass": True, "skipped": "no chains stitched"}
+        return {"pass": False, "reason": "no chains stitched"}
     g = Graph.read(view_netlist(ctx, db_), ctx.design.top, library(ctx))
     chains, problems = trace_all(g, db_)
     if problems["errors"]:
@@ -122,7 +122,7 @@ def sift_timing(ctx, summary):
     if result:
         return result
     if not db_.get("chains"):
-        return {"pass": True, "skipped": "no chains stitched"}
+        return {"pass": False, "reason": "no chains stitched"}
     settings = config.settings(ctx.design)
     s = settings["timing"]
     override = settings["at_speed"].get("period")
