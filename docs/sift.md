@@ -553,9 +553,14 @@ The run report keeps **Assembled-chip DFT** separate. Inspect
 `sift_chip_replay/0/sift_chip_replay.json` for the assembly identity,
 pattern count, bits compared and first failing pad, vector and bit. A
 negative index means a protocol check outside a vector or shift.
+Simulator errors, fatal diagnostics and assertion failures override valid
+counts, even on a zero exit code. The report records `first_diagnostic`
+and copies `wrapper_qualification` from the v2 assembly manifest, including
+any omitted wrapper checks. A failed replay blocks timing qualification.
+
 The required check uses Icarus, the pinned frame reference netlist, digital
-power-on reset, PDK pad models and the signed-off powered wrapper. Its
-pass covers functional behavior only. Chip geometry does not establish
+power-on reset, PDK pad models and the powered wrapper. Its pass covers
+functional behavior only. Chip geometry does not establish
 extracted frame connectivity or external timing.
 
 Run the compact pad and corruption tests with
