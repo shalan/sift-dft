@@ -1,12 +1,15 @@
-/* Pin directions only, for the structural insertion example. */
+/* Pin directions and bus widths only, for the structural insertion example. */
 library(demo) {
+  type(addr4) { base_type : array; data_type : bit; bit_width : 4; bit_from : 3; bit_to : 0; downto : true; }
+  type(word8) { base_type : array; data_type : bit; bit_width : 8; bit_from : 7; bit_to : 0; downto : true; }
+  type(lanes) { base_type : array; data_type : bit; bit_width : 2; bit_from : 1; bit_to : 0; downto : true; }
   cell(demo_ram) {
     pin(CLK) { direction : input; clock : true; }
     pin(CEN) { direction : input; }
     pin(WEN) { direction : input; }
-    bus(A) { direction : input; }
-    bus(D) { direction : input; }
-    bus(MASKN) { direction : input; }
-    bus(Q) { direction : output; }
+    bus(A) { bus_type : addr4; direction : input; }
+    bus(D) { bus_type : word8; direction : input; }
+    bus(MASKN) { bus_type : lanes; direction : input; }
+    bus(Q) { bus_type : word8; direction : output; }
   }
 }

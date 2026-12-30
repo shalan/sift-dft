@@ -253,7 +253,7 @@ def _seq(g: Group) -> Seq:
                a.get("preset", ""))
 
 
-def _cell(g: Group) -> LibCell:
+def _cell(g: Group, bus_types: dict) -> LibCell:
     pins = {}
     for p in g.sub("pin"):
         for name in p.args:
@@ -261,10 +261,12 @@ def _cell(g: Group) -> LibCell:
                           "clock": p.attrs.get("clock", "") == "true", "three_state": p.attrs.get("three_state", ""),
                           "cg": next((r for r in ("clock", "enable", "test", "out")
                                       if p.attrs.get(f"clock_gate_{r}_pin", "") == "true"), "")}
-    for b in g.sub("bus"):  # bus pins: members by name only (rare in standard cells)
+    for b in g.sub("bus"):
+        members = [(name, p.attrs.get("direction")) for p in b.sub("pin") for name in p.args]
         for name in b.args:
             pins[name] = {"direction": b.attrs.get("direction", ""), "function": b.attrs.get("function", ""),
-                          "clock": False, "bus": True}
+                          "clock": False, "bus": True, "members": members,
+                          "shape": bus_types.get(b.attrs.get("bus_type")) if "bus_type" in b.attrs else b.attrs}
     seqs = g.sub("ff") + g.sub("latch")
     cell = LibCell(g.args[0], pins, _seq(seqs[0]) if seqs else None)
     cell.clock_gate = g.attrs.get("clock_gating_integrated_cell", "")
@@ -395,7 +397,8 @@ def _equiv_seq(c: LibCell, s: LibCell) -> bool:
 def _load_one(path: str, mtime: float) -> dict[str, LibCell]:
     with open(path, errors="replace") as fh:
         lib = parse(fh.read())
-    return {c.name: c for c in (_cell(g) for g in lib.sub("cell"))}
+    bus_types = {name: t.attrs for t in lib.sub("type") for name in t.args}
+    return {c.name: c for c in (_cell(g, bus_types) for g in lib.sub("cell"))}
 
 
 def load(*paths: str) -> Library:
