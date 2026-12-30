@@ -75,3 +75,37 @@ Run `python3 -m unittest discover -s tests -p test_mbist.py -v` to check the
 generated wrapper through its pins. The regression includes masked functional
 writes before and after MBIST, blocked writes under SCAN, short commands,
 abort, reset, and first-failure readback.
+
+## Replay and results
+
+For a runnable demonstration, install SiPath and SiFT, Yosys, Icarus and the
+SKY130 HD library. From the checkout, run
+
+```sh
+python3 examples/mbist/run.py runs/mbist --sky130 "$PDK_ROOT/sky130A"
+```
+
+This maps the TAP and March controller, checks functional equivalence at
+the RAM pins, then drives the generated sequence through TCK, TMS, TDI and
+TRST_N and decodes TDO. The example requires no place and route.
+The healthy 16×8 model produces the following fields in `sift_mbist.json`.
+
+```json
+{"instance":"ram","pass":true,"cycles":176,"done":true,"failed":false,"aborted":false}
+```
+
+To see the first failure, run `vvp -n runs/mbist/sift_mbist.vvp +fault=1`.
+The fixture sticks bit 0 low at word 7. The expected word is 0xff and the
+observed word is 0xfe. The regression decodes this case and the other
+injected faults automatically.
+
+For an existing scan design, include the [settings](../examples/mbist/mbist.yaml)
+in the design file, adapt the pins and run through `sift_replay`. Put the
+SRAM's functional Verilog in `rtl_data` using a unique basename. Set
+`mbist.model` if the name differs from the master plus `.v`. The file must
+provide the required macro definitions for simulation. SiFT uses Icarus
+with that model for all replays. The additional MBIST replay uses the final
+netlist and emits a separate SVF, testbench, log, JSON and required
+`sift_mbist` result. A timeout, unknown response, missing acknowledgment,
+wrong cycle count or mismatch prevents a pass. Other macro instances are
+listed as untested. Logic ATPG coverage is unchanged by the MBIST outcome.

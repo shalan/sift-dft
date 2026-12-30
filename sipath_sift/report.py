@@ -294,6 +294,12 @@ def verdict(db_: dict, signoff: dict | None, replay: dict | None, min_coverage, 
         notes.append(f"clock control: {oc_rec['cells']} cells ({oc_rec['flops']} flip-flops) at {doms}; shift and "
                      f"stuck-at capture on {slow_}, at-speed capture {when}; its cells are kept out of the chains "
                      "and the test view (the pulse test checks them)")
+    if (db_.get("jtag") or {}).get("mbist"):
+        from . import memory_replay
+        mem = (replay or {}).get("mbist") or {}
+        ok = mem.get("pass") is True and bool(mem.get("evidence"))
+        items.append(("SRAM MBIST", "passed" if ok else "failed", memory_replay.summary(mem)))
+        notes.extend(f"Untested macro {n}: {why}" for n, why in mem.get("untested", {}).items())
     # boundary scan
     if db_.get("jtag"):
         jt = (replay or {}).get("jtag")

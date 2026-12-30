@@ -1031,3 +1031,5 @@ pin; without the mask the break shows.
 picorv32's 350 tied faults are on `eoi`, an output that is constant 0 with
 interrupts off. Its 3 missed faults are testable, and SAT found an input for
 each, but none of Quaigh's patterns detects them.
+
+See [JTAG-controlled SRAM self-test](mbist.md) for the optional destructive March C− test and its separate verdict.

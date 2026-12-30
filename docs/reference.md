@@ -34,6 +34,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 |---|---|---|---|
 | `instance` | str | – | exact synthesized single-port SRAM instance; destructive test |
 | `master` | str | – | SRAM cell name in the netlist and Liberty |
+| `model` | str | – | simulation model basename from rtl_data, default <master>.v |
 | `depth` | int | – | number of addressable words |
 | `width` | int | – | data bits per word |
 | `read_latency` | int | – | positive number of rising edges from read to comparison |
