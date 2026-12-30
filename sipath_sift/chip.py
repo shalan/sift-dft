@@ -60,7 +60,7 @@ def vectors(svf, count, period):
 def testbench(shifts, period):
     lines = [f"    vector_id = {i - 1}; shift(0,16,16'h{ti:04x},16'h{to:04x},16'h{mask:04x});"
              for i, (ti, to, mask) in enumerate(shifts)]
-    tb = Path(__file__).with_name("rtl").joinpath("chip_tb.v").read_text()
+    tb = Path(__file__).with_name("templates").joinpath("openframe_sift", "chip_tb.v.in").read_text()
     return tb.replace("@HALF@", f"{period / 2:g}").replace("@VECTORS@", "\n".join(lines))
 
 
