@@ -4,9 +4,8 @@ import re
 from pathlib import Path
 
 from sipath.netlist import Port
-from sipath.tools.run import run_tool
 
-from . import jtag, mbist
+from . import jtag, mbist, simcheck
 
 
 def model(design, spec):
@@ -92,6 +91,9 @@ endmodule""")
 def decode(spec, log):
     bits, cycles, expected = sequence(spec)
     result = {"instance": spec["instance"], "pass": False, "expected_cycles": cycles}
+    diagnostic = simcheck.first_diagnostic(log)
+    if diagnostic:
+        return dict(result, reason=diagnostic, first_diagnostic=diagnostic)
     replies = re.findall(r"^SIFT_MBIST_RESULT ([01xz]+)$", log, re.M)
     if len(replies) != 1 or len(replies[0]) != bits or not set(replies[0]) <= {"0", "1"}:
         return dict(result, reason="missing, ambiguous or unknown MBIST result", raw=replies[:2])
@@ -120,9 +122,11 @@ def replay(ctx, tap, net, models, period, inventory):
     Path(tb).write_text(testbench(ctx.design.top, tap, period))
     Path(vectors).write_text(svf(spec, period))
     try:
-        run_tool(ctx, ["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#1", "-s", "sift_mbist_tb",
-                       "-o", sim, tb, net, *models], ctx.path("sift_mbist_compile.log"))
-        data = decode(spec, run_tool(ctx, ["vvp", "-n", sim], log))
+        simcheck.run_checked(ctx, ["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#1", "-s", "sift_mbist_tb",
+                                   "-o", sim, tb, net, *models], ctx.path("sift_mbist_compile.log"))
+        data = decode(spec, simcheck.run_checked(ctx, ["vvp", "-n", sim], log))
+    except simcheck.SimulationError as error:
+        data = {"instance": spec["instance"], "pass": False, "reason": str(error), "first_diagnostic": str(error)}
     except RuntimeError as error:
         data = {"instance": spec["instance"], "pass": False, "reason": str(error)[:400]}
     data["untested"] = {n: "outside the selected binding" for n in sorted(set(inventory) - {spec["instance"]})}

@@ -116,5 +116,8 @@ provide the required macro definitions for simulation. SiFT uses Icarus
 with that model for all replays. The additional MBIST replay uses the final
 netlist and emits a separate SVF, testbench, log, JSON and required
 `sift_mbist` result. A timeout, unknown response, missing acknowledgment,
-wrong cycle count or mismatch prevents a pass. Other macro instances are
+wrong cycle count or mismatch prevents a pass. Simulator errors, fatal
+diagnostics and failed assertions override completion even on a zero exit
+code. The report retains the first such line in `first_diagnostic`.
+Other macro instances are
 listed as untested. Logic ATPG coverage is unchanged by the MBIST outcome.
