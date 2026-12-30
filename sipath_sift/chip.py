@@ -8,9 +8,8 @@ from pathlib import Path
 
 from sipath import registry
 from sipath.fingerprint import file_hash
-from sipath.tools.run import run_tool
 
-from . import config
+from . import config, simcheck
 
 # The tester contract is fixed independently of the wrapper generator and stitch database.
 PINS = dict(tck="gpio_in[9]", tms="gpio_in[10]", tdi="gpio_in[11]", trst_n="gpio_in[12]",
@@ -64,8 +63,15 @@ def testbench(shifts, period):
     return tb.replace("@HALF@", f"{period / 2:g}").replace("@VECTORS@", "\n".join(lines))
 
 
+def _diagnostic(line, shifts):
+    return dict(status="failed", detail=line, first_diagnostic=line, of=len(shifts) - 1, replayed=0)
+
+
 def grade(log, shifts):
     total = len(shifts) - 1
+    diagnostic = simcheck.first_diagnostic(log)
+    if diagnostic:
+        return _diagnostic(diagnostic, shifts)
     failure = FAIL.search(log)
     if failure:
         check, vector, bit, done, clocks, gpio = failure.groups()
@@ -106,11 +112,14 @@ def simulate(ctx, data, shifts, period, evidence):
     compile_log, log = ctx.path("compile.log"), ctx.path("replay.log")
     Path(tb).write_text(testbench(shifts, period))
     evidence.append(tb)
-    run_tool(ctx, ["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#1", "-DUSE_POWER_PINS",
-                   "-s", "chip_tb", "-o", exe, tb, *sources], compile_log, mounts=sources)
-    evidence.append(compile_log)
-    output = run_tool(ctx, ["vvp", exe], log)
-    evidence.append(log)
+    try:
+        evidence.append(compile_log)
+        simcheck.run_checked(ctx, ["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#1", "-DUSE_POWER_PINS",
+                                   "-s", "chip_tb", "-o", exe, tb, *sources], compile_log, mounts=sources)
+        evidence.append(log)
+        output = simcheck.run_checked(ctx, ["vvp", exe], log)
+    except simcheck.SimulationError as exc:
+        return _diagnostic(str(exc), shifts)
     return grade(output, shifts)
 
 
@@ -131,7 +140,8 @@ def sift_chip_replay(ctx):
     try:
         from sipath.assembly import current
         data = current(ctx)
-        result.update(assembly=data["identity"], assumptions=data["assumptions"])
+        result.update(assembly=data["identity"], assumptions=data["assumptions"],
+                      wrapper_qualification=data["wrapper_qualification"])
         _, db = producer(ctx, "sift_db")
         validate(data, db)
         node, replay = producer(ctx, "sift_replay")

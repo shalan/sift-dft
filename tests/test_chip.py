@@ -39,6 +39,12 @@ class Chip(unittest.TestCase):
         self.assertTrue(result["required"])
         self.assertEqual(result["status"], "inconclusive")
 
+    def test_diagnostic_after_success(self):
+        for line in ("Assertion failed at pad.sv:15", "** Fatal: invalid drive", "pad.v:9: error: unconnected pin"):
+            result = chip.grade("CHIP_RESULT patterns=2 bits=24 clocks=244\n" + line + "\nERROR: later", SHIFTS)
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["first_diagnostic"], line)
+
     def test_svf(self):
         streams = dict(length=16, tdi=["1" + "0"*15, "0"*16], tdo=["X"*16, "X1" + "0"*14])
         svf = jtag.svf("starter", streams)
@@ -68,6 +74,14 @@ class Chip(unittest.TestCase):
         baseline = simulate(frame)
         self.assertEqual(baseline["status"], "passed", baseline)
         self.assertEqual(baseline["compared_bits"], 24)
+        for task in ('$error("pad assertion failed"); $error("later");', '$fatal(1, "pad assertion failed");'):
+            fault = simulate(frame.replace("endmodule", f"initial begin {task} end\nendmodule", 1))
+            self.assertEqual(fault["status"], "failed", fault)
+            self.assertIn("pad assertion failed", fault["first_diagnostic"])
+            log = (self.root / "replay.log").read_text()
+            if "$error" in task:
+                self.assertIn("# exit 0", log)
+                self.assertIn("CHIP_RESULT patterns=2 bits=24 clocks=244", log)
         for old, new in [("tms = gpio[10], tdi = gpio[11]", "tms = gpio[11], tdi = gpio[10]"),
                          ("tck = gpio[9]", "tck = 1'b0"), ("= en ?", "= !en ?")]:
             with self.subTest(fault=new):
