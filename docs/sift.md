@@ -523,6 +523,52 @@ whole flow:
 - all 12 precheck checks pass, LVS and OEB included;
 - about 17 minutes of signoff on 8 cores.
 
+### Verify the assembled starter through its pads
+
+The default flow above runs wrapper replay. To also verify the assembled
+4-input, 4-output parity starter, use a SiPath with
+[OpenFrame assembly views](https://github.com/shalan/sipath/pull/749).
+
+```bash
+python3 -m sipath new pads --template openframe_sift --set chip_replay=true
+python3 -m sipath run pads/design.yaml runs/pads
+```
+
+This keeps `sift_replay` and precheck, enables `assembly_views` on
+`integrate`, then runs `sift_chip_replay`. Use the stock core, one
+uncompressed chain, IDCODE 1 and JTAG-only access. A different design needs
+its own independent tester pinout and functional sequence.
+
+The testbench connects only to the chip's supply, reset and GPIO pads. It
+uses GPIO 0 for the functional clock, 1–4 for inputs, 5–8 for outputs,
+9–12 for TCK, TMS, TDI and TRST_N, and 13 for TDO. It checks TAP reset,
+instruction capture, IDCODE, BYPASS, SAMPLE/PRELOAD and EXTEST. It clocks
+every stuck-at vector in the recorded SVF, including the final unload,
+checks TDO drive during shifts and high impedance outside shifts, then
+resets the TAP and checks a two-clock functional transaction. Commands
+outside the emitted SVF subset, missing responses and stale evidence
+block a pass.
+
+The run report keeps **Assembled-chip DFT** separate. Inspect
+`sift_chip_replay/0/sift_chip_replay.json` for the assembly identity,
+pattern count, bits compared and first failing pad, vector and bit. A
+negative index means a protocol check outside a vector or shift.
+The required check uses Icarus, the pinned frame reference netlist, digital
+power-on reset, PDK pad models and the signed-off powered wrapper. Its
+pass covers functional behavior only. Chip geometry does not establish
+extracted frame connectivity or external timing.
+
+Run the compact pad and corruption tests with
+`python3 -m unittest discover -s tests -p test_chip.py`. For the real
+frame fault injections after a clean run, with native Icarus available,
+run the following command. It swaps TMS and TDI, disconnects TCK and
+inverts TDO enable in temporary copies of the frame, keeping the passing
+wrapper and its vectors unchanged.
+
+```bash
+SIFT_CHIP_RUN=runs/pads python3 -m unittest discover -s tests -p test_openframe_pads.py
+```
+
 ## Signoff checks
 
 All three checks are required when the selected flow uses SiFT. If no

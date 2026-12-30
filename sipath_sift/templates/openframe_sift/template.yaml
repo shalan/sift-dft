@@ -6,6 +6,7 @@ description: >
   an SVF of the patterns, and the flow that signs off, prechecks and integrates this frame.
 harness: openframe
 params:
+  chip_replay: {type: bool, default: false, doc: "run pad-level JTAG verification on the integrated 4x4 starter"}
   name:     {type: str, default: my_openframe_dft, identifier: true, doc: "project and design name"}
   core:     {type: str, default: user_core, identifier: true, doc: "the core module (clk, rst_n, in[INPUTS-1:0], out[OUTPUTS-1:0])"}
   inputs:   {type: int, default: 4, min: 1, doc: "core inputs: pads 1..inputs"}

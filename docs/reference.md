@@ -192,6 +192,12 @@ Replay the patterns through the routed gate-level netlist: shift in and out of t
 | `simulator` | str | – | verilator, icarus | verilator (two-state models from Liberty, every pattern) or icarus (the PDK's Verilog models); default extensions.sift.replay.simulator |
 | `icarus_sample` | int | – | 0.. | with verilator: also replay the first N patterns on Icarus with the PDK's own cell models (default extensions.sift.replay.icarus_sample; 0: none) |
 
+### sift_chip_replay
+
+Exercise the assembled OpenFrame 4x4 starter via its external pads after integrate with assembly_views.
+
+No parameters.
+
 ## Signoff checks
 
 Registered as required: sipath's `signoff` runs them with its own checks and fails on any.
@@ -223,6 +229,7 @@ A design in the ChipFoundry OpenFrame (harness openframe) with SiFT's design for
 
 | parameter | type | default | description |
 |---|---|---|---|
+| `chip_replay` | bool | false | run pad-level JTAG verification on the integrated 4x4 starter |
 | `name` | str | my_openframe_dft | project and design name |
 | `core` | str | user_core | the core module (clk, rst_n, in[INPUTS-1:0], out[OUTPUTS-1:0]) |
 | `inputs` | int | 4 | core inputs: pads 1..inputs |

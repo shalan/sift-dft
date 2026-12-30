@@ -55,4 +55,4 @@ flow:
 - step: sift_atpg
 - step: sift_replay
 - step: precheck
-- step: integrate
+- step: integrate{{chip_steps}}
