@@ -85,7 +85,8 @@ SKY130 HD library. From the checkout, run
 python3 examples/mbist/run.py runs/mbist --sky130 "$PDK_ROOT/sky130A"
 ```
 
-This maps the TAP and March controller, checks functional equivalence at
+The example runs `sift_prep` on the small bank and checks its design rules.
+It maps the TAP and March controller, checks functional equivalence at
 the RAM pins, then drives the generated sequence through TCK, TMS, TDI and
 TRST_N and decodes TDO. The example requires no place and route.
 The healthy 16×8 model produces the following fields in `sift_mbist.json`.

@@ -16,6 +16,8 @@ sipath does not depend on it. It brings its own tools image.
   OpenFrame chip and picorv32 through the choices a tape-out needs.
 - **[User guide](docs/sift.md)**: setup, configuration, JTAG and OpenFrame,
   outputs, troubleshooting and limits.
+- **[SRAM self-test](docs/mbist.md)** covers opt-in destructive March C−
+  over JTAG, failure diagnostics and a runnable single-port example.
 - **[Reference](docs/reference.md)**: every `extensions.sift` key, step
   parameter, check, score and template, generated from the code.
 - **[Status](STATUS.md)**: milestones and what was found while building them.
@@ -159,8 +161,9 @@ Every attempt records `sift_*` metrics.
 Milestones M0 (foundation) to M3 (pattern quality and at-speed) are done, and
 M4's goal, scan compression with 10× less test data and at most 0.5 pp of
 coverage lost on picorv32, is met, and compression works together with JTAG
-access, clock control, transition faults and a test-time target. Next: M5
-(memory BIST, IEEE 1500/1687, diagnosis, test points). See [STATUS.md](STATUS.md).
+access, clock control, transition faults and a test-time target.
+M5 includes single-port SRAM MBIST. Diagnosis, test points and IEEE
+1500/1687 remain on the [roadmap](STATUS.md).
 
 It is tested on sky130 hd only. See [limits](docs/sift.md#limits).
 

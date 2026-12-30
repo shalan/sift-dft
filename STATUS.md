@@ -1,14 +1,15 @@
 # SiFT status
 
-## Next — planned 2026-12-16, not started
+## M5 progress
 
-M5 in the order proposed; diagnosis first because the fault list, the patterns and the fault simulator it
-needs already exist, and it is what a tester's fail log is for.
+The first G2 implementation covers a single synchronous SRAM. The [example](examples/mbist)
+uses a public behavioral model. Qualification with a routed SRAM macro remains open.
+Diagnosis can use the existing fault list, patterns and fault simulator.
 
 | task | what it is | starting point |
 |---|---|---|
 | G1 diagnosis | from a tester's fail log (which patterns failed, at which chain bit or output), rank the faults that best explain it | `sift_faults.json` and `sift_faults_tdf.json` (every fault and its class), the patterns, `faults.py`'s simulator; with compression, map a scan-out pin's failing shift back to the chains that feed it (the compactor's XOR tree), and the X-mask to isolate a chain |
-| G2 memory BIST | a March-test controller around SRAM macros, run from the TAP | needs a design with a macro (neither walk-through design has one); the TAP's free instruction codes |
+| G2 memory BIST | [March C− through the TAP](docs/mbist.md) with independent results | one single-port binding, diagnostics and fault-injection regressions |
 | G3 test points | control and observe points on logic random-resistant or hard to reach | little to gain on the examples (picorv32 99.98 % stuck-at); worth it for designs whose coverage stalls or whose pattern count is high |
 | G4 IEEE 1500 / 1687 | wrappers around cores and a reconfigurable network of test registers | the largest; builds on the boundary register and the TAP |
 
