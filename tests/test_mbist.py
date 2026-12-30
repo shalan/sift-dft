@@ -1,3 +1,4 @@
+import copy
 import shutil
 import subprocess
 import tempfile
@@ -44,6 +45,62 @@ class Binding(unittest.TestCase):
             self.assertEqual(edit.write(mod), before)
         with self.assertRaisesRegex(ValueError, "access: jtag"):
             config.settings(SimpleNamespace(extensions={"sift": {"mbist": SPEC}}))
+
+    def reject(self, mod, lib, spec, pin):
+        before = copy.deepcopy(mod)
+        with self.assertRaisesRegex(ValueError, pin):
+            mbist.bind(mod, lib, spec, ["clk"])
+        self.assertEqual(mod, before)
+
+    def test_mask_absent_from_both_netlist_and_config(self):
+        spec = {k: v for k, v in SPEC.items() if not k.startswith("mask")}
+        mod, lib = core()
+        pins = mod.instances[0].conns
+        for bit in ("MASKN[0]", "MASKN[1]"):
+            del pins[bit]
+        self.reject(mod, lib, spec, "MASKN")
+        pins["MASKN[0]"] = "1'b0"
+        self.reject(mod, lib, spec, "MASKN")
+        pins["MASKN[1]"] = "mask_n[1]"
+        self.reject(mod, lib, spec, "MASKN")
+        pins["MASKN[1]"] = "1'b0"
+        mbist.bind(mod, lib, spec, ["clk"])
+
+    def test_unconfigured_auxiliary_input(self):
+        mod, _ = core()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ram.lib"
+            path.write_text((EX / "demo_ram.lib").read_text().replace(
+                "pin(CLK)", "pin(SLEEP) { direction : input; } pin(CLK)"))
+            lib = libmodel.load(str(path))
+        self.reject(mod, lib, SPEC, "SLEEP")
+        for net in ("ce_n", "", "1'bx", "1'bz", "floating"):
+            mod.instances[0].conns["SLEEP"] = net
+            self.reject(mod, lib, SPEC, "SLEEP")
+        mod.instances[0].conns["SLEEP"] = "1'b0"
+        mbist.bind(mod, lib, SPEC, ["clk"])
+
+    def test_validate_each_bit_and_liberty_width_before_binding(self):
+        for bit in ("D[3]", "A[0]", "MASKN[1]", "Q[7]"):
+            mod, lib = core()
+            del mod.instances[0].conns[bit]
+            self.reject(mod, lib, SPEC, bit.split("[")[0])
+        for net in ("floating", "1'bx", "1'bz", ""):
+            mod, lib = core()
+            mod.instances[0].conns["D[2]"] = net
+            self.reject(mod, lib, SPEC, "D")
+        mod, lib = core()
+        del mod.instances[0].conns["MASKN[1]"]
+        self.reject(mod, lib, SPEC | {"mask_bits": 1}, "MASKN")
+        mod, lib = core()
+        lib = copy.deepcopy(lib)
+        bus = lib["demo_ram"].pins["D"]
+        bus["shape"] = {"bit_from": "8", "bit_to": "1", "bit_width": "8"}
+        self.reject(mod, lib, SPEC, "D")
+        bus["shape"] = {}
+        self.reject(mod, lib, SPEC, "D")
+        bus["members"] = [(f"D[{i}]", "input") for i in range(8)]
+        mbist.bind(mod, lib, SPEC, ["clk"])
 
     def test_macro_cut_includes_bus_members(self):
         from sipath_sift import cut

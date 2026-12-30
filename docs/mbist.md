@@ -40,10 +40,18 @@ binds one instance by its exact synthesized name and cell master. Only
 single-port rising-edge RAMs on a direct functional clock with separate
 read and write data are supported. Buses are zero-based and contiguous.
 Declare the fixed read latency and the polarity of chip enable, write
-enable and any write-lane mask. Ties on auxiliary inputs must select normal
-operation. Check the declared depth against the memory data sheet. The
-address pin count alone cannot prove it. The example uses a public model
-with a pin-direction Liberty stub for structural tests only.
+enable and any write-lane mask. Check the declared depth against the memory
+data sheet. The address pin count alone cannot prove it.
+
+Before insertion, SiFT checks every Liberty signal input, including each
+mask lane and auxiliary controls such as sleep. Each bit needs a driven
+functional binding or a known binary tie. For unconfigured inputs only
+ties are supported. Verify that these select normal operation with all
+write lanes enabled. Supply Liberty bus widths using a bus type or a
+complete list of indexed member pins. Missing or conflicting widths,
+floating bits and bidirectional pins are rejected. Power and ground
+groups and internal nodes are outside the signal interface. The example
+uses a structural Liberty stub with directions and widths only.
 
 Use JTAG-only access without the on-chip clock controller. **Park the
 functional clock low** and quiesce other clients before selecting the private
