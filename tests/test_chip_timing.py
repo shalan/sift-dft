@@ -3,6 +3,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -88,11 +89,76 @@ class Timing(unittest.TestCase):
         with self.assertRaises(ValueError):
             timing.grade("", {}, [], self.release["gate_enable"])
 
+    def test_pad_replay_gates_timing(self):
+        # Use recorded artifacts, including a stale "passed" verdict from a pre-fix grader.
+        compile_log, run_log, replay = (self.root / key for key in ("compile.log", "replay.log", "replay.json"))
+        compile_log.write_text("compiled\n")
+        node = self.ctx.parent = SimpleNamespace(dir=str(self.root), outputs={"sift_chip_replay": str(replay)})
+        assembly = SimpleNamespace(current=lambda ctx: self.data)
+        result = "CHIP_RESULT patterns=2 bits=24 clocks=244\n"
+        error = "ERROR: pad.v:12: output assertion failed\n"
+        for status, log, wrapper, reason in [
+                ("failed", error + result, "qualified", "need passing pad replay"),
+                ("passed", error + result, "qualified", "pad replay diagnostic"),
+                ("passed", result, "functional_only", "wrapper signoff incomplete")]:
+            run_log.write_text(log)
+            replay.write_text(json.dumps({"status": status, "assembly": "test"}))
+            node.artifacts = {str(p): file_hash(str(p)) for p in (compile_log, run_log, replay)}
+            self.data["wrapper_qualification"] = {"status": wrapper}
+            with self.subTest(reason=reason), mock.patch.dict("sys.modules", {"sipath.assembly": assembly}), \
+                    mock.patch.object(timing, "analyze") as analyze:
+                timing.sift_chip_timing(self.ctx)
+                check = self.ctx.outputs["checks"]["sift_chip_timing"]
+                self.assertEqual(check["status"], "inconclusive")
+                self.assertIn(reason, check["detail"])
+                self.assertFalse(self.ctx.metrics["sift_chip_timing_pass"])
+                analyze.assert_not_called()
+
     def run_sta(self, views):
         evidence, results = [], {}
         timing.analyze(self.ctx, self.data, self.load(views), ["s0"], 100.0, evidence, results)
         self.assertEqual(len(evidence), 2 * 3 * 3)
         return timing.summary(results), results
+
+    @unittest.skipUnless(shutil.which("sta"), "needs standalone OpenSTA")
+    def test_missing_or_invalid_three_state_arcs(self):
+        good = timing_fixture.library()
+        for model, expected in [
+                (timing_fixture.library(enable=None), "enable"),
+                (timing_fixture.library(release=None), "release"),
+                (good.replace("three_state_disable", "combinational"), "TDO"),
+                (good.replace("negative_unate", "positive_unate"), "transition"),
+                (good.replace(timing_fixture.arc("OE_N", "three_state_disable"),
+                              timing_fixture.arc("OE_N", "three_state_disable").replace(
+                                  'cell_rise (scalar) { values("0.25"); }', '')), "diagnostics")]:
+            with self.subTest(expected=expected):
+                (self.root / "slow/pads.lib").write_text(model)
+                summary, results = self.run_sta(chip_views.index(self.data, self.root))
+                self.assertEqual(summary["status"], "inconclusive")
+                self.assertEqual(results["fast"]["tap"]["status"], "passed")
+                self.assertIn(expected, results["slow"]["tap"]["reason"])
+
+    @unittest.skipUnless(shutil.which("sta"), "needs standalone OpenSTA")
+    def test_independent_three_state_limits(self):
+        for role, transitions in (("enable", ("Z1", "Z0")), ("release", ("0Z", "1Z"))):
+            other = "release" if role == "enable" else "enable"
+            for i, transition in enumerate(transitions):
+                check, delay = ("setup", 120) if i == 0 else ("hold", 0.001)
+                values = [0.25, 0.25]
+                values[i] = delay
+                with self.subTest(role=role, check=check):
+                    (self.root / "slow/pads.lib").write_text(timing_fixture.library(**{role: tuple(values)}))
+                    views = chip_views.index(self.data, self.root)
+                    views["release"]["io"]["output_min_ns"] = -1.4
+                    summary, results = self.run_sta(views)
+                    tap = results["slow"]["tap"]
+                    self.assertEqual(summary["status"], "failed")
+                    self.assertLess(tap[check][role], 0)
+                    self.assertGreater(tap[check][other], 0)
+                    self.assertLess(tap[check][role + "_" + transition], 0)
+                    self.assertGreater(tap[check][role + "_" + transitions[1-i]], 0)
+                    self.assertIn(f"{role}_{transition} {check}", tap["violations"])
+                    self.assertEqual(results["fast"]["tap"]["status"], "passed")
 
     @unittest.skipUnless(shutil.which("sta"), "needs standalone OpenSTA")
     def test_external_timing(self):
@@ -103,11 +169,18 @@ class Timing(unittest.TestCase):
         paths = timing.scenarios(self.release, 100, ["s0"], "tap")[1]
         for broken in ["Warning 199: missing pad\n" + raw, raw.replace("gpio[9]", "gpio[5]"),
                        raw.replace("SIFT_PATH_hold_tdi", "SIFT_PATH_hold_tms"),
+                       raw.replace("SIFT_PATH_setup_release_0Z", "SIFT_PATH_setup_enable_Z1"),
+                       raw.replace("SIFT_PATH_hold_enable_Z0", "SIFT_PATH_hold_release_1Z"),
+                       raw.replace("v -> Z1", "^ -> Z1"), raw.replace("^ -> 0Z", "^ -> 1Z"),
                        raw.replace("area1_gpio_pad[13]/OE_N", "wrong")]:
             with self.assertRaises(ValueError):
                 timing.grade(broken, paths, ["s0"], self.release["gate_enable"])
         paths = results["fast"]["tap"]["setup"]
-        self.assertEqual(set(paths), {"tms", "tdi", "tdo", "enable", "worst"})
+        self.assertEqual(set(paths), {"tms", "tdi", "tdo", "tdo_rise", "tdo_fall", "enable", "release", "worst",
+                                      "enable_Z0", "enable_Z1", "release_0Z", "release_1Z"})
+        for check in ("setup", "hold"):
+            for arc in timing.TDO_ARCS:
+                self.assertGreater(results["fast"]["tap"][check][arc], 0)
         self.assertIn("scan0", results["slow"]["shift"]["hold"])
         self.assertIn("scan0", results["slow"]["capture"]["setup"])
         # A real setup violation caused by the external tester's arrival time.

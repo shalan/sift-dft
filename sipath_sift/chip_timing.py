@@ -1,6 +1,7 @@
 """Post-integration OpenSTA checks at the external GPIOs of the JTAG starter."""
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -8,11 +9,15 @@ from sipath import registry
 from sipath.params import Param
 from sipath.tools.run import run_tool
 
-from . import chip
+from . import chip, simcheck
 from .testsdc import sta_name
 
 PAD = "padframe/area1_gpio_pad"
 MUX = "user_project/sift_jtag_scan_clkmux_0"
+# Active-low OE_N transition, followed by the equivalent output transition in OpenSTA.
+TDO_ARCS = {"enable_Z1": ("fall", "rise"), "enable_Z0": ("fall", "fall"),
+            "release_0Z": ("rise", "rise"), "release_1Z": ("rise", "fall")}
+EDGE = {"rise": "^", "fall": "v"}
 MODES = ("tap", "shift", "capture")
 SOURCES = ("frame_top", "frame_io", "model:constant_block", "model:xres_buf", "model:user_id_programming",
            "powered_wrapper")
@@ -51,8 +56,12 @@ def scenarios(release, period, cells, mode):
     paths = {"worst": ""}
     if mode == "tap":
         paths.update(tdi="-from [get_ports {gpio[11]}]", tms="-from [get_ports {gpio[10]}]")
-        for key, pin in (("tdo", "OUT"), ("enable", "OE_N")):
-            paths[key] = f"-through [get_pins {{{PAD}[13]/{pin}}}] -to [get_ports {{gpio[13]}}]"
+        for polarity in ("rise", "fall"):
+            paths["tdo_" + polarity] = (f"-through [get_pins {{{PAD}[13]/OUT}}] "
+                                        f"-{polarity}_to [get_ports {{gpio[13]}}]")
+        for key, (control, output) in TDO_ARCS.items():
+            paths[key] = (f"-{control}_through [get_pins {{{PAD}[13]/OE_N}}] "
+                          f"-{output}_to [get_ports {{gpio[13]}}]")
     else:
         sdc += [f"set_case_analysis 1 [get_pins {{{MUX}/S}}]",
                 f"set_case_analysis 1 [get_pins {{{release['gate_enable']}}}]"]
@@ -69,8 +78,11 @@ def script(sources, libraries, spef, sdc, paths):
     lines = [f"read_liberty {quote(lib)}" for lib in libraries]
     lines += [f"read_verilog {quote(path)}" for path in sources]
     lines += ["link_design -no_black_boxes caravel_openframe",
-              f"read_spef {quote(spef)}", f"read_sdc {quote(sdc)}", "report_units",
-              "puts SIFT_ANNOTATION", "report_parasitic_annotation -report_unannotated",
+              f"read_spef {quote(spef)}", f"read_sdc {quote(sdc)}", "report_units"]
+    if "tdo_rise" in paths:
+        lines += ["puts SIFT_OE_EDGES",
+                  f"report_edges -from [get_pins {{{PAD}[13]/OE_N}}] -to [get_pins {{{PAD}[13]/PAD}}]"]
+    lines += ["puts SIFT_ANNOTATION", "report_parasitic_annotation -report_unannotated",
               "puts SIFT_CHECKS",
               "check_setup -verbose -unconstrained_endpoints -no_clock -multiple_clock -loops -generated_clocks",
               "puts SIFT_CLOCKS",
@@ -110,6 +122,29 @@ def inventory(text):
     return {"outside_scope_unconstrained": ignored, "outside_scope_unannotated": unannotated}
 
 
+def _oe_edges(header):
+    """Require the linked pad to expose both three-state roles with active-low control."""
+    if header.splitlines().count("SIFT_OE_EDGES") != 1:
+        raise ValueError("missing TDO three-state timing inventory")
+    role, found = None, set()
+    for line in header.split("SIFT_OE_EDGES\n")[1].splitlines():
+        group = re.fullmatch(r"OE_N -> PAD tristate (enable|disable)", line.strip())
+        if group:
+            role = "enable" if group[1] == "enable" else "release"
+            continue
+        arc = re.fullmatch(r"\s*([\^v]) -> (Z[01]|[01]Z)\s+(\S+):(\S+)\s*", line)
+        if not role or not arc or not all(math.isfinite(float(v)) for v in arc.groups()[2:]):
+            raise ValueError(f"unrecognized TDO timing arc: {line}")
+        key = role + "_" + arc[2]
+        if key not in TDO_ARCS or arc[1] != EDGE[TDO_ARCS[key][0]]:
+            raise ValueError(f"incorrect TDO {role} transition: {line}")
+        found.add(key)
+    missing = TDO_ARCS.keys() - found
+    if missing:
+        raise ValueError(f"missing TDO three-state arcs: {sorted(missing)}")
+    return sorted(found)
+
+
 def grade(log, paths, cells, gate):
     if (log.splitlines().count("SIFT_DONE") != 1 or "SIFT_ANNOTATION\n" not in log
             or "SIFT_CLOCKS\n" not in log or "SIFT_CHECKS\n" not in log
@@ -121,6 +156,8 @@ def grade(log, paths, cells, gate):
         raise ValueError(f"OpenSTA diagnostics require review {header[-450:]}")
     checks, rows = rest.split("SIFT_CLOCKS\n", 1)
     result = inventory(checks)
+    if "tdo_rise" in paths:
+        result["tdo_arcs"] = _oe_edges(header)
     clocks = rows.split("SIFT_PATH_", 1)[0].split()
     if (not any(p.startswith("user_project/sift_jtag_") for p in clocks)
             or not all(f"user_project/{cell}/CLK" in clocks for cell in cells)):
@@ -144,9 +181,15 @@ def grade(log, paths, cells, gate):
         if name in ("tms", "tdi"):
             pad = 10 if name == "tms" else 11
             required_pins += [f"{PAD}[{pad}]/IN ", f"Startpoint: gpio[{pad}] ", "Endpoint: user_project/sift_jtag_"]
-        elif name in ("tdo", "enable"):
-            required_pins += ["Endpoint: gpio[13] ", PAD + "[13]/PAD ",
-                              PAD + "[13]/" + ("OUT " if name == "tdo" else "OE_N ")]
+        elif name.startswith("tdo_") or name in TDO_ARCS:
+            if name in TDO_ARCS:
+                control, output = TDO_ARCS[name]
+                required_pins.append(f"{EDGE[control]} {PAD}[13]/OE_N ")
+            else:
+                output = name.split("_")[1]
+                required_pins.append(f"{PAD}[13]/OUT ")
+            required_pins += ["Endpoint: gpio[13] ", f"{EDGE[output]} {PAD}[13]/PAD ",
+                              f"{EDGE[output]} gpio[13] (", "Path Type: " + ("max" if check == "setup" else "min")]
         else:
             instance = "user_project/" + cells[int(name[4:])]
             required_pins += [f"Endpoint: {instance} ", f"{instance}/CLK ", MUX + "/X ",
@@ -154,6 +197,11 @@ def grade(log, paths, cells, gate):
         missing = [pin for pin in required_pins if pin not in report]
         if missing:
             raise ValueError(f"wrong {check} path for {name}, missing {missing}")
+    if "tdo_arcs" in result:
+        for check in ("setup", "hold"):
+            slacks = result[check]
+            for role in ("tdo", "enable", "release"):
+                slacks[role] = min(v for name, v in slacks.items() if name.startswith(role + "_"))
     result.update(status="failed" if failures else "passed", violations=failures)
     return result
 
@@ -215,9 +263,21 @@ def sift_chip_timing(ctx):
         from sipath.assembly import current
         from . import chip_views
         data = current(ctx)
-        _, functional = chip.producer(ctx, "sift_chip_replay")
-        if functional["status"] != "passed" or data["identity"] != functional["assembly"]:
+        node, functional = chip.producer(ctx, "sift_chip_replay")
+        if (functional["status"] != "passed" or functional.get("first_diagnostic")
+                or data["identity"] != functional["assembly"]):
             raise ValueError("need passing pad replay of this assembly")
+        # Even an intact result from an older grader can contain a simulator error.
+        for name in ("compile.log", "replay.log"):
+            path = Path(node.dir).absolute() / name
+            if not node.artifacts.get(str(path)):
+                raise ValueError(f"missing recorded pad replay evidence: {name}")
+            diagnostic = simcheck.first_diagnostic(path.read_text(errors="replace"))
+            if diagnostic:
+                raise ValueError(f"pad replay diagnostic: {diagnostic}")
+        result["wrapper_qualification"] = data["wrapper_qualification"]
+        if data["wrapper_qualification"]["status"] != "qualified":
+            raise ValueError("wrapper signoff incomplete, functional assembly evidence only")
         _, db = chip.producer(ctx, "sift_db")
         chip.validate(data, db)
         cells = db["chains"][0]["cells"]

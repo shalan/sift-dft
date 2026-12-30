@@ -2,13 +2,14 @@
 from pathlib import Path
 
 
-def arc(pin, kind="combinational", delay=0.25):
+def arc(pin, kind="combinational", delay=0.25, sense="positive_unate"):
+    rise, fall = delay if isinstance(delay, tuple) else (delay, delay)
     return f"""timing () {{
     related_pin : "{pin}";
     timing_type : {kind};
-    timing_sense : positive_unate;
-    cell_rise (scalar) {{ values("{delay}"); }}
-    cell_fall (scalar) {{ values("{delay}"); }}
+    timing_sense : {sense};
+    cell_rise (scalar) {{ values("{rise}"); }}
+    cell_fall (scalar) {{ values("{fall}"); }}
     rise_transition (scalar) {{ values("0.05"); }}
     fall_transition (scalar) {{ values("0.05"); }}
   }}"""
@@ -47,7 +48,21 @@ def flop(name, scan):
 """
 
 
-def library():
+def library(enable=0.25, release=0.25):
+    edges = ""
+    if enable is not None:
+        edges += arc("OE_N", "three_state_enable", enable, "negative_unate")
+    if release is not None:
+        edges += arc("OE_N", "three_state_disable", release)
+    tx = f"""cell(TX) {{
+    pin(OUT) {{ direction : input; capacitance : 0.003; }}
+    pin(OE_N) {{ direction : input; capacitance : 0.003; }}
+    pin(PAD) {{ direction : output; function : "OUT"; three_state : "OE_N";
+      {arc("OUT")}
+      {edges}
+    }}
+  }}
+"""
     return """library (demo) {
   time_unit : "1ns";
   delay_model : table_lookup;
@@ -62,7 +77,7 @@ def library():
   slew_lower_threshold_pct_fall : 20;
   slew_upper_threshold_pct_rise : 80;
   slew_upper_threshold_pct_fall : 80;
-""" + cell("RX", ["PAD"], "IN", "PAD") + cell("TX", ["OUT", "OE_N"], "PAD", "OUT + OE_N") + "}"
+""" + cell("RX", ["PAD"], "IN", "PAD") + tx + "}"
 
 
 def standard():

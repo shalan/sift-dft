@@ -576,7 +576,9 @@ SIFT_CHIP_RUN=runs/pads python3 -m unittest discover -s tests -p test_openframe_
 
 ### Qualify external JTAG timing
 
-The optional `sift_chip_timing` step follows a passing `sift_chip_replay`.
+The optional `sift_chip_timing` step requires a qualified wrapper and a
+passing `sift_chip_replay` for the same assembly. It rechecks both logs
+for simulator diagnostics before starting timing analysis.
 It uses standalone OpenSTA (tested with 3.1.0). For a SiPath Docker run
 with a host `sta` on PATH, set `SIPATH_NATIVE_TOOLS=sta` before starting
 the original run and keep it set for resume.
@@ -628,10 +630,18 @@ python3 -m sipath run pads/design.yaml runs/pads --resume
 The analysis propagates external TCK from GPIO 9 through the frame.
 TAP mode keeps scan controls dynamic. Shift and capture modes enable the
 actual clock gate and mux, with SCE set for each mode. Checks cover
-setup and hold for TMS and TDI, TDO data and enable, each stitched
-register's selected input and the worst path in each mode. The generated
+setup and hold for TMS and TDI, TDO data, enable and release, each
+stitched register's selected input and the worst path in each mode. The generated
 SDCs hold resets inactive and the functional clock low. They use no
 false paths or multicycle paths.
+
+For TDO on GPIO 13, SiFT checks the linked pad's three-state arcs from
+`OE_N` to `PAD`. Falling `OE_N` enables the driver (Z1 and Z0). Rising
+`OE_N` releases it (0Z and 1Z). Each transition must have a constrained
+maximum (setup) and minimum (hold) path to the external pad. The TAP
+results include per-transition slacks in ns and separate worst values
+for `tdo`, `enable` and `release`. Missing or ambiguous arcs and wrong
+control polarity are inconclusive. Negative slack fails the check.
 
 Inspect `sift_chip_timing/0/sift_chip_timing.json` and the per-corner
 SDCs, Tcl scripts and OpenSTA logs. Results list clock pins, exceptions,
@@ -643,7 +653,8 @@ remains visible when timing is inconclusive.
 
 Run `python3 -m unittest discover -s tests -p test_chip_timing.py`
 with standalone OpenSTA for the synthetic two-corner regression. It
-includes late data, hold failure and an incorrect pad library. The
+includes missing three-state arcs, independent enable and release
+violations, late data, hold failure and an incorrect pad library. The
 fixture uses synthetic delays and RC values and cannot qualify a design.
 
 ## Signoff checks
