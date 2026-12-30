@@ -198,6 +198,15 @@ Exercise the assembled OpenFrame 4x4 starter via its external pads after integra
 
 No parameters.
 
+### sift_chip_timing
+
+Qualify external TCK at every assembly corner after successful functional chip replay.
+
+| parameter | type | default | allowed | description |
+|---|---|---|---|---|
+| `views` | str | – |  | absolute path to the chip timing index produced by sipath_sift.chip_views |
+| `digest` | str | – |  | SiPath file digest of the expected index |
+
 ## Signoff checks
 
 Registered as required: sipath's `signoff` runs them with its own checks and fails on any.
