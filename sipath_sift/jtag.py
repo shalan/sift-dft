@@ -105,7 +105,8 @@ def _ref(bit: str, prefix: str = "") -> str:
     return _ident(prefix + bit)
 
 
-def wrapper(top: str, core: str, ports, cells: list[dict], pins: dict, idcode: int, scan: dict | None = None) -> str:
+def wrapper(top: str, core: str, ports, cells: list[dict], pins: dict, idcode: int, scan: dict | None = None,
+            memory=None) -> str:
     """The new top: ``top``'s functional ports and the JTAG pins (``pins``: tck, tms, tdi, tdo, trst_n), the core
     (module ``core``, instance ``sift_core``), SiFT's TAP (``sift_jtag_tap``) and one cell per entry of ``cells``
     (``sift_jtag_bsr_<k>``). Pins without a cell connect straight through. ``scan``: the chains through JTAG:
@@ -144,16 +145,24 @@ def wrapper(top: str, core: str, ports, cells: list[dict], pins: dict, idcode: i
         out.append("  (* keep *) wire sift_scan_as;")
     out.append(f"  assign sift_bs_chain[0] = {_pin(pins, 'tdi', bound)};")
     tck, trst = _pin(pins, "tck", bound), _pin(pins, "trst_n", bound)
+    mb_param = mb_pins = ""
+    if memory:
+        out.extend(memory[1])
+        out.extend([f"  assign sift_mb_tck = {tck};", f"  assign sift_mb_trst_n = {trst};",
+                    f"  assign sift_mb_tdi = {_pin(pins, 'tdi', bound)};"])
+        mb_param = ", .HAS_MBIST(1)"
+        mb_pins = (", .mb_sel(mb_sel), .mb_tdo(mb_tdo), .mb_capture(mb_capture), "
+                   ".mb_shift(mb_shift), .mb_update(mb_update)")
     ret = "sift_scan_ret" if scan else "1'b0"
     out.append(f"  sift_tap #(.IDCODE(32'h{idcode:08x}), .HAS_SCAN({1 if scan else 0}), "
-               f".HAS_AT_SPEED({int(at_speed)})) sift_jtag_tap (.tck({tck}), "
+               f".HAS_AT_SPEED({int(at_speed)}){mb_param}) sift_jtag_tap (.tck({tck}), "
                f".tms({_pin(pins, 'tms', bound)}), .tdi({_pin(pins, 'tdi', bound)}), .trst_n({trst}), "
                f".tdo({_pin(pins, 'tdo', bound)}), .tdo_en({'sift_tdo_en' if oeb else ''}), "
                ".bsr_shift(sift_bs_shift), .bsr_capture(sift_bs_capture), "
                ".bsr_update(sift_bs_update), .mode_out(sift_bs_mode_out), .mode_in(sift_bs_mode_in), "
                f".bsr_capture_in(sift_bs_capture_in), .bsr_tdo(sift_bs_chain[{n}]), .scan_sel(sift_scan_sel), "
                f".scan_se(sift_scan_se), .scan_clk(sift_scan_clk), .scan_as({'sift_scan_as' if at_speed else ''}), "
-               f".scan_tdo({ret}));")
+               f".scan_tdo({ret}){mb_pins});")
     if scan:
         cell, a, x = scan["buffer"]
         out.append(f"  {cell} {SCAN_RET} (.{a}(sift_bs_chain[{n}]), .{x}(sift_scan_ret));")
@@ -161,6 +170,8 @@ def wrapper(top: str, core: str, ports, cells: list[dict], pins: dict, idcode: i
         out.append(f"  assign {_ref(oeb)} = ~sift_tdo_en;")
     conns = ", ".join(f".{_ident(p.name)}({_ident(('' if p.direction == 'inout' else 'sift_c_') + p.name)})"
                       for p in ports)
+    if memory:
+        conns += "".join(f", .{port.name}({port.name})" for port in memory[0])
     out.append(f"  {_ident(core)} sift_core ({conns});")
     tap_out = {pins["tdo"], oeb} & bound  # outputs the TAP drives in place of the core
     has = {c["bit"]: c for c in cells}
@@ -198,7 +209,7 @@ def wrapper(top: str, core: str, ports, cells: list[dict], pins: dict, idcode: i
 
 
 def bsdl(top: str, ports, cells: list[dict], pins: dict, idcode: int, tck_hz: float = 10e6,
-         linkage: list[tuple[str, str]] = (), scan: bool = False, at_speed: bool = False) -> str:
+         linkage: list[tuple[str, str]] = (), scan: bool = False, at_speed: bool = False, mbist: bool = False) -> str:
     """The BSDL (IEEE 1149.1-2001) of the wrapped design. Pins are numbered in port order (a macro has no
     package); cell 0 is the one next to TDO. ``linkage``: (name, direction) of other ports without a cell (scan
     test ports), listed as in or out bits. With TAP pins on bits of the design's ports (a harness's pads), BSDL's
@@ -241,6 +252,9 @@ def bsdl(top: str, ports, cells: list[dict], pins: dict, idcode: int, tck_hz: fl
     idbits = f"{idcode:032b}"
     priv = [("SCAN", SCAN_IR)] if scan else []
     priv += [("SCAN_AS", SCAN_AS_IR)] if scan and at_speed else []
+    if mbist:
+        from .mbist import IR as mb_ir
+        priv.append(("MBIST", mb_ir))
     ops_ = ", ".join(f"{k} ({v})" for k, v in [*IR.items(), *priv])
     lines = [
         f"-- BSDL for {top}, written by SiFT. Cell 0 is next to TDO."

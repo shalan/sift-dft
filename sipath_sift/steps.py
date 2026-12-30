@@ -252,7 +252,7 @@ def sift_prep(ctx):
             fh.write(jtag.bsdl(d.top, [edit.Port(**p) for p in bscan["ports"]], bscan["cells"], bscan["pins"],
                                bscan["idcode"], 1e9 / float(s["tap"]["tck_period"]),
                                linkage=[(nm, dr) for dr, nm in created], scan=bscan["scan"],
-                               at_speed=bool(bscan.get("at_speed"))))
+                               at_speed=bool(bscan.get("at_speed")), mbist=bool(bscan.get("mbist"))))
         ctx.outputs["sift_bsdl"] = bsdl
         ctx.metrics.update(sift_bsr_cells=len(bscan["cells"]), sift_jtag_instances=bscan["instances"])
     if occ_rec:
@@ -379,13 +379,18 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
         raise RuntimeError("sift_prep: boundary scan has no pin to put a cell on")
     core = f"{d.top}_sift_core"
     idcode = s["tap"]["idcode_int"]
+    from . import mbist
+    memory = mbist.bind(mod, lib, s["mbist"], clocks) if s.get("mbist") else None
     files = {k: ctx.path(f"sift_jtag_{k}.v") for k in ("stub", "wrapper", "rtl", "out")}
     with open(files["stub"], "w") as fh:
-        fh.write(jtag.stub(core, ports))
+        fh.write(jtag.stub(core, mod.ports))
     with open(files["wrapper"], "w") as fh:
-        fh.write(jtag.wrapper(d.top, core, ports, cells, pins, idcode, scan))
+        fh.write(jtag.wrapper(d.top, core, ports, cells, pins, idcode, scan, memory))
     with open(jtag.RTL) as src, open(files["rtl"], "w") as fh:
         fh.write(src.read())
+        if memory:
+            for file in ("sift_march.v", "sift_mbist_dr.v"):
+                fh.write((mbist.RTL / file).read_text())
     std = liberty_files(ctx)[0]
     ys = ctx.path("sift_jtag.ys")
     with open(ys, "w") as fh:
@@ -399,6 +404,8 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
            "ports": [{"name": p.name, "direction": p.direction, "width": p.width, "lsb": p.lsb} for p in ports],
            "skipped": sorted(skip), "resets": sorted(resets), "scan": bool(scan),
            **({"at_speed": True} if (scan or {}).get("at_speed") else {})}
+    if memory:
+        rec["mbist"] = s["mbist"]
     return merged, rec
 
 

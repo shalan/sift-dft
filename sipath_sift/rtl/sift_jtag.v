@@ -23,7 +23,8 @@
 module sift_tap #(
     parameter [31:0] IDCODE = 32'h00000001,
     parameter HAS_SCAN = 0,
-    parameter HAS_AT_SPEED = 0
+    parameter HAS_AT_SPEED = 0,
+    parameter HAS_MBIST = 0
 ) (
     input  wire tck,
     input  wire tms,
@@ -44,14 +45,17 @@ module sift_tap #(
     output reg  scan_se,       // the core's scan enable under SCAN
     output wire scan_clk,      // TCK, gated: the core's clock under SCAN
     output wire scan_as,       // SCAN_AS is the instruction: the clock controls give the capture at speed
-    input  wire scan_tdo       // last chain's scan-out
+    input  wire scan_tdo,
+    input  wire mb_tdo,
+    output reg  mb_sel,
+    output wire mb_capture, mb_shift, mb_update
 );
     localparam [3:0] EXIT2_DR = 4'h0, EXIT1_DR = 4'h1, SHIFT_DR = 4'h2, PAUSE_DR = 4'h3,
                      SELECT_IR = 4'h4, UPDATE_DR = 4'h5, CAPTURE_DR = 4'h6, SELECT_DR = 4'h7,
                      EXIT2_IR = 4'h8, EXIT1_IR = 4'h9, SHIFT_IR = 4'hA, PAUSE_IR = 4'hB,
                      IDLE = 4'hC, UPDATE_IR = 4'hD, CAPTURE_IR = 4'hE, RESET = 4'hF;
     localparam [3:0] I_EXTEST = 4'b0000, I_SAMPLE = 4'b0001, I_IDCODE = 4'b0010, I_INTEST = 4'b0011,
-                     I_SCAN = 4'b0100, I_SCAN_AS = 4'b0101, I_BYPASS = 4'b1111;
+                     I_SCAN = 4'b0100, I_SCAN_AS = 4'b0101, I_MBIST = 4'b0110, I_BYPASS = 4'b1111;
 
     reg [3:0] state, next;
     always @(*) begin
@@ -88,6 +92,16 @@ module sift_tap #(
         if (!trst_n)                 ir <= I_IDCODE;
         else if (state == RESET)      ir <= I_IDCODE;
         else if (state == UPDATE_IR)  ir <= ir_sh;
+
+    // Registered ownership changes on TCK falling. Park the functional
+    // clock low before changing instructions or asserting TRST_N.
+    always @(negedge tck or negedge trst_n)
+        if (!trst_n) mb_sel <= 0;
+        else if (state == RESET) mb_sel <= 0;
+        else if (state == UPDATE_IR) mb_sel <= HAS_MBIST && (ir_sh == I_MBIST);
+    assign mb_capture = state == CAPTURE_DR;
+    assign mb_shift = state == SHIFT_DR;
+    assign mb_update = state == UPDATE_DR;
 
     assign scan_as  = HAS_SCAN && HAS_AT_SPEED && (ir == I_SCAN_AS);
     assign scan_sel = (HAS_SCAN && (ir == I_SCAN)) || scan_as;
@@ -135,6 +149,7 @@ module sift_tap #(
         end else begin
             tdo_en <= (state == SHIFT_IR) | (state == SHIFT_DR);
             if (state == SHIFT_IR)  tdo <= ir_sh[0];
+            else if (mb_sel)        tdo <= mb_tdo;
             else if (scan_sel)      tdo <= scan_tdo;
             else if (sel_bsr)       tdo <= bsr_tdo;
             else if (sel_id)        tdo <= id[0];

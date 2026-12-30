@@ -1,0 +1,12 @@
+/* Pin directions only, for the structural insertion example. */
+library(demo) {
+  cell(demo_ram) {
+    pin(CLK) { direction : input; clock : true; }
+    pin(CEN) { direction : input; }
+    pin(WEN) { direction : input; }
+    bus(A) { direction : input; }
+    bus(D) { direction : input; }
+    bus(MASKN) { direction : input; }
+    bus(Q) { direction : output; }
+  }
+}

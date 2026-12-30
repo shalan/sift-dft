@@ -118,7 +118,26 @@ TAP = {
     "idcode": F("str", "32-bit IDCODE, hex (bit 0 must be 1); default 0x00000001"),
     "tck_period": F("number", "TCK period (ns) of the BSDL and the JTAG self-test; default 100"),
 }
+MBIST = {
+    "instance": F("str", "exact synthesized single-port SRAM instance; destructive test"),
+    "master": F("str", "SRAM cell name in the netlist and Liberty"),
+    "depth": F("int", "number of addressable words"),
+    "width": F("int", "data bits per word"),
+    "read_latency": F("int", "positive number of rising edges from read to comparison"),
+    "clock": F("str", "rising-edge clock pin on the macro"),
+    "enable_pin": F("str", "chip enable pin"),
+    "write_pin": F("str", "write enable pin"),
+    "address": F("str", "address pin or bus"),
+    "write_data": F("str", "data input pin or bus"),
+    "read_data": F("str", "registered data output pin or bus"),
+    "mask": F("str", "optional write-lane enable pin or bus"),
+    "mask_bits": F("int", "write lanes, all enabled during test writes"),
+    "enable_low": F("bool", "active-low chip enable"),
+    "write_low": F("bool", "active-low write enable"),
+    "mask_low": F("bool", "active-low write-lane enables"),
+}
 FIELDS = {
+    "mbist": F("object", "destructive single-port March C- through JTAG, off when omitted", fields=MBIST),
     "enable": F("bool", "false turns every SiFT step into a no-op (default true)"),
     "access": F("str", "how chains are reached: direct (scan ports), both (scan ports and the TAP's SCAN "
                 "instruction, with boundary scan), jtag (the TAP only: no test pins but the TAP's)",
@@ -190,6 +209,11 @@ def settings(design) -> dict:
     s = _merge(DEFAULTS, (getattr(design, "extensions", None) or {}).get("sift") or {})
     if s["access"] in ("both", "jtag") and not s["boundary_scan"]["enable"]:
         raise ValueError(f"extensions.sift.access: {s['access']} needs the TAP: set boundary_scan.enable")
+    if s.get("mbist") is not None:
+        from .mbist import validate
+        if s["access"] != "jtag" or s["at_speed"]["mode"] == "occ":
+            raise ValueError("mbist requires access: jtag without on-chip clock control")
+        validate(s["mbist"])
     s["tap"]["idcode_int"] = parse_idcode(s["tap"]["idcode"], "extensions.sift.tap.idcode")
     if int(s["chains"]["max"]) < 1:
         raise ValueError("extensions.sift.chains.max must be at least 1")

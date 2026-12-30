@@ -97,7 +97,7 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
     observable output bits to the nets the tester samples. All other outputs are masked."""
     if edges and async_outputs:
         raise ValueError("edges and async_outputs do not go together")
-    from .drc import clock_root, is_macro, propagate
+    from .drc import clock_root, is_macro, macro_pins, propagate
     mod, lib = g.mod, g.lib
     cmap = CutMap()
     _vals = {}
@@ -161,7 +161,7 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
                     assigns.append(f"assign {nm.ref(i.conns[pin])} = 1'b0;")
             continue
         if is_macro(c):
-            for pin in c.outputs:
+            for pin in macro_pins(i, c.outputs):
                 net = i.conns.get(pin)
                 if net is None:
                     continue
@@ -171,7 +171,7 @@ def build(g: Graph, ff_order: list[str], holds: dict[str, int], masks: list[str]
                     assigns.append(f"assign {nm.ref(net)} = sift_mi_{k};")
                 else:
                     assigns.append(f"assign {nm.ref(net)} = 1'b0;")
-            macro_in += [(f"{i.name}.{pin}", i.conns[pin]) for pin in c.inputs if i.conns.get(pin) is not None]
+            macro_in += [(f"{i.name}.{pin}", i.conns[pin]) for pin in macro_pins(i, c.inputs) if i.conns.get(pin) is not None]
             continue
         if c.is_latch and i.name.startswith(LOCKUP):  # on the scan path only: a wire for one capture cycle
             data = nm.ref(i.conns[c.seq.next_state.strip()]) if i.conns.get(c.seq.next_state.strip()) else "1'b0"
