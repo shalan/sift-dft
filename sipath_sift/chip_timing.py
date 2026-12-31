@@ -24,6 +24,8 @@ SOURCES = ("frame_top", "frame_io", "model:constant_block", "model:xres_buf", "m
 # The unused output direction of the externally driven pads is unconstrained.
 # Ignore only top-level non-test ports in the RC inventory. All internal
 # unannotated drivers or partial annotations make the result inconclusive.
+# The pad libraries of sky130 have a zero default fanout load. It counts for fanout limits only, not for delays.
+FANOUT = re.compile(r"^Warning 1171: .* default_fanout_load is 0\.0\.\n", re.M)
 SUPPLY = re.compile(r"(?:v(?:dd|ss)(?:io|a|d)(?:[12])?(?:_2)?|resetb)$")
 
 
@@ -123,14 +125,21 @@ def inventory(text):
 
 
 def _oe_edges(header):
-    """Require the linked pad to expose both three-state roles with active-low control."""
+    """Require the linked pad to expose both three-state roles with active-low control.
+
+    OpenSTA writes "PAD driver" for a bidirectional pin, a condition for each arc with a ``when``, and marks the
+    arcs of the drive modes that the pad's constant pins rule out. Those are no evidence."""
     if header.splitlines().count("SIFT_OE_EDGES") != 1:
         raise ValueError("missing TDO three-state timing inventory")
     role, found = None, set()
     for line in header.split("SIFT_OE_EDGES\n")[1].splitlines():
-        group = re.fullmatch(r"OE_N -> PAD tristate (enable|disable)", line.strip())
+        group = re.fullmatch(r"OE_N -> PAD (?:driver )?tristate (enable|disable)", line.strip())
         if group:
             role = "enable" if group[1] == "enable" else "release"
+            continue
+        if role and line.strip() == "Disabled by constant":
+            role = "disabled"
+        if role == "disabled" or (role and line.strip().startswith("Condition: ")):
             continue
         arc = re.fullmatch(r"\s*([\^v]) -> (Z[01]|[01]Z)\s+(\S+):(\S+)\s*", line)
         if not role or not arc or not all(math.isfinite(float(v)) for v in arc.groups()[2:]):
@@ -146,6 +155,7 @@ def _oe_edges(header):
 
 
 def grade(log, paths, cells, gate):
+    log = FANOUT.sub("", log)
     if (log.splitlines().count("SIFT_DONE") != 1 or "SIFT_ANNOTATION\n" not in log
             or "SIFT_CLOCKS\n" not in log or "SIFT_CHECKS\n" not in log
             or not re.search(r"^\s*time 1ns$", log, re.M) or not re.search(r"^\s*capacitance 1pF$", log, re.M)):
