@@ -48,3 +48,15 @@ def section(run: dict) -> str | None:
 
 if hasattr(registry, "report_section"):  # sipath #219; older sipath has no plugin report sections
     registry.report_section("DFT")(section)
+
+
+@registry.report_section("Assembled-chip DFT")
+def chip_section(run):
+    """Keep chip comparisons separate from wrapper ATPG and replay."""
+    rows = []
+    for attempt in run.get("chain", []):
+        checks = (attempt.get("outputs") or {}).get("checks") or {}
+        for name, check in checks.items():
+            if name.startswith("sift_chip_"):
+                rows.append(f"- `{name}` **{check['status']}** — {check.get('detail', '')}")
+    return "\n".join(rows) or None

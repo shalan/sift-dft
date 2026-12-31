@@ -30,6 +30,11 @@ def pads(v: dict) -> dict:
            "outputs_m1": m - 1, "in_bits": f"gpio_in[{n}:1]", "in_ports": " ".join(ins), "out_ports": " ".join(outs),
            "include": ", ".join(f'"{b}"' for b in ins + outs)}
     out.update({k: n + m + 1 + j for j, k in enumerate(JTAG)})
+    out["chip_steps"] = ""
+    if v["chip_replay"]:
+        if (n, m, v["chains"], config.parse_idcode(v["idcode"], "idcode")) != (4, 4, 1, 1):
+            raise ValueError("chip_replay needs the 4x4 starter, one chain, IDCODE 1")
+        out["chip_steps"] = "\n  variants: [{assembly_views: true}]\n- step: sift_chip_replay"
     return out
 
 
