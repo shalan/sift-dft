@@ -235,6 +235,11 @@ def _forcing_value(expr: str, pin: str, want: bool) -> int | None:
     return None
 
 
+def macro_pins(inst, groups):
+    """Expand Liberty bus names to connected netlist bits, including scalar pins."""
+    return sorted(pin for pin in inst.conns if pin.split("[")[0] in groups or pin in groups)
+
+
 def is_macro(c) -> bool:
     """A cell whose outputs SiFT cannot model: no sequential group, not a clock gate, an output without a
     function (memories, analog and other hard macros)."""
@@ -433,7 +438,7 @@ def check(g: Graph, clock_ports: list[str], exclude: list[str], se: str = "scan_
                 continue
             act(("force", net, v, "lat"), (inst.name, pins[0]))
         elif is_macro(c):
-            for o in c.outputs:
+            for o in macro_pins(inst, c.outputs):
                 net = g.pin_net(inst.name, o)
                 if net is None:
                     continue

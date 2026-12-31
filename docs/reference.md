@@ -12,6 +12,7 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 
 | key | type | default | description |
 |---|---|---|---|
+| `mbist` | object |  | destructive single-port March C- through JTAG, off when omitted |
 | `enable` | bool | true | false turns every SiFT step into a no-op (default true) |
 | `access` | str | direct | how chains are reached: direct (scan ports), both (scan ports and the TAP's SCAN instruction, with boundary scan), jtag (the TAP only: no test pins but the TAP's) (one of: direct, jtag, both) |
 | `chains` | object |  | scan chains |
@@ -26,6 +27,27 @@ Keys not listed are errors. Defaults are what `sipath_sift.config.settings` fill
 | `timing` | object |  | test-mode timing (sift_timing) |
 | `boundary_scan` | object |  | IEEE 1149.1 boundary scan |
 | `tap` | object |  | the JTAG TAP that comes with boundary scan |
+
+### extensions.sift.mbist
+
+| key | type | default | description |
+|---|---|---|---|
+| `instance` | str | – | exact synthesized single-port SRAM instance; destructive test |
+| `master` | str | – | SRAM cell name in the netlist and Liberty |
+| `depth` | int | – | number of addressable words |
+| `width` | int | – | data bits per word |
+| `read_latency` | int | – | positive number of rising edges from read to comparison |
+| `clock` | str | – | rising-edge clock pin on the macro |
+| `enable_pin` | str | – | chip enable pin |
+| `write_pin` | str | – | write enable pin |
+| `address` | str | – | address pin or bus |
+| `write_data` | str | – | data input pin or bus |
+| `read_data` | str | – | registered data output pin or bus |
+| `mask` | str | – | optional write-lane enable pin or bus |
+| `mask_bits` | int | – | write lanes, all enabled during test writes |
+| `enable_low` | bool | – | active-low chip enable |
+| `write_low` | bool | – | active-low write enable |
+| `mask_low` | bool | – | active-low write-lane enables |
 
 ### extensions.sift.chains
 

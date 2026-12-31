@@ -1,0 +1,21 @@
+extensions:
+  sift:
+    access: jtag
+    boundary_scan: {enable: true}
+    mbist:
+      instance: ram
+      master: demo_ram
+      depth: 16
+      width: 8
+      read_latency: 1
+      clock: CLK
+      enable_pin: CEN
+      enable_low: true
+      write_pin: WEN
+      write_low: true
+      address: A
+      write_data: D
+      read_data: Q
+      mask: MASKN
+      mask_bits: 2
+      mask_low: true
