@@ -25,7 +25,7 @@ module march_tb;
     integer mode;
     initial begin
         if (!$value$plusargs("mode=%d",mode)) mode=0;
-        fault=mode<=4 ? mode : 0;
+        fault=mode<=4 ? mode : mode==7 ? 5 : 0;
         #1 rst_n=0; #8 rst_n=1;
         launch;
         if (mode==5 || mode==6) begin

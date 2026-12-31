@@ -39,7 +39,7 @@ class March(unittest.TestCase):
                                   zip("NWLA", (n, w, latency, a))],
                                 RTL, BENCH / "march_ram.v", BENCH / "march_tb.v"], check=True)
                 ones = (1 << w) - 1
-                for mode in range(7):
+                for mode in range(8):
                     if n == 1 and mode == 3:
                         continue
                     with self.subTest(depth=n, width=w, latency=latency, fault=mode):
@@ -51,6 +51,6 @@ class March(unittest.TestCase):
                         cycles, failed, addr, want, got = result.splitlines()[0].split()
                         self.assertEqual(int(cycles), n * (6 + 5 * latency))
                         diagnosis = {1: (a, ones, str(ones - 1)), 2: (a, 0, "1"),
-                                     3: (n - 1, 0, str(ones)), 4: (a, 0, "x")}
+                                     3: (n - 1, 0, str(ones)), 4: (a, 0, "x"), 7: (a, 0, str(ones))}
                         self.assertEqual(int(failed), int(mode in diagnosis))
                         self.assertEqual((int(addr), int(want), got), diagnosis.get(mode, (0, 0, "0")))
