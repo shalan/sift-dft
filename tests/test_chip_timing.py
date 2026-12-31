@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from sipath.fingerprint import file_hash
 from sipath.tools.openroad.session import NativeRunner
 from sipath_sift import chip_timing as timing, chip_views
+from test_chip import starter
 import timing_fixture
 
 
@@ -113,6 +114,47 @@ class Timing(unittest.TestCase):
                 self.assertIn(reason, check["detail"])
                 self.assertFalse(self.ctx.metrics["sift_chip_timing_pass"])
                 analyze.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("sta"), "needs standalone OpenSTA")
+    def test_complete_synthetic_timing_step(self):
+        # Drive the registered step with recorded upstream evidence and an eight-cell scan fixture.
+        data, db = starter()
+        self.data.update(data)
+        cells = db["chains"][0]["cells"]
+        top = self.root / "chip.v"
+        top.write_text(timing_fixture.netlist(len(cells)))
+        self.data["files"]["frame_top"] = chip_views.record(top)
+        for corner in self.data["wrapper_corners"]:
+            (self.root / corner / "chip.spef").write_text(timing_fixture.spef(len(cells)))
+        index = self.root / "index.json"
+        index.write_text(json.dumps(chip_views.index(self.data, self.root)))
+        self.ctx.params.update(views=str(index), digest=file_hash(str(index)))
+
+        replay, database = self.root / "replay.json", self.root / "sift.json"
+        replay.write_text(json.dumps(dict(status="passed", assembly=data["identity"], tck_period_ns=100)))
+        database.write_text(json.dumps(db))
+        compile_log, run_log = self.root / "compile.log", self.root / "replay.log"
+        compile_log.write_text("compiled\n")
+        run_log.write_text("CHIP_RESULT patterns=3 bits=36 clocks=265\n")
+        self.ctx.parent = SimpleNamespace(
+            dir=str(self.root), outputs={"sift_chip_replay": str(replay), "sift_db": str(database)},
+            artifacts={str(p): file_hash(str(p)) for p in (compile_log, run_log, replay, database)})
+        assembly = SimpleNamespace(current=lambda ctx: self.data)
+        with mock.patch.dict("sys.modules", {"sipath.assembly": assembly}):
+            timing.sift_chip_timing(self.ctx)
+
+        result = json.loads(Path(self.ctx.outputs["sift_chip_timing"]).read_text())
+        self.assertEqual(result["status"], "passed", result["detail"])
+        self.assertTrue(self.ctx.metrics["sift_chip_timing_pass"])
+        self.assertEqual(set(result["corners"]), {"slow", "fast"})
+        for modes in result["corners"].values():
+            self.assertEqual(set(modes), {"tap", "shift", "capture"})
+            for check in ("setup", "hold"):
+                for arc in timing.TDO_ARCS:
+                    self.assertGreater(modes["tap"][check][arc], 0)
+                for mode in ("shift", "capture"):
+                    for i in range(8):
+                        self.assertGreaterEqual(modes[mode][check][f"scan{i}"], 0)
 
     def run_sta(self, views):
         evidence, results = [], {}

@@ -88,8 +88,14 @@ def standard():
             + flop("SCAN", True) + "}")
 
 
-def netlist():
-    return r"""module pads(gpio,tck,tms,tdi,tdo,oe);
+def netlist(scans=1):
+    links = [f"q{i}" for i in range(scans - 1)]
+    signals = ["mode", *links, "tdo"]
+    chain = ["wire " + ", ".join(links) + ";"] if links else []
+    for i in range(scans):
+        chain.append(f"SCAN s{i} (.CLK(clock),.D(mode),.SCD({signals[i]}),.SCE(enable),.Q({signals[i+1]}));")
+    scan_rows = "\n  ".join(chain)
+    return rf"""module pads(gpio,tck,tms,tdi,tdo,oe);
   inout [13:0] gpio;
   output tck,tms,tdi;
   input tdo,oe;
@@ -107,7 +113,7 @@ module wrapper(tck,tms,tdi,tdo,oe);
   FALL sift_jtag_en (.CLK(tck),.D(mode),.Q(enable));
   GATE sift_jtag_41 (.A(tck),.B(enable),.X(gated));
   MUX sift_jtag_scan_clkmux_0 (.A1(gated),.S(enable),.X(clock));
-  SCAN s0 (.CLK(clock),.D(mode),.SCD(mode),.SCE(enable),.Q(tdo));
+  {scan_rows}
 endmodule
 module caravel_openframe(gpio,resetb);
   inout [13:0] gpio;
@@ -119,7 +125,7 @@ endmodule
 """
 
 
-def spef():
+def spef(scans=1):
     text = """*SPEF "IEEE 1481-1998"
 *DESIGN "caravel_openframe"
 *DATE "test"
@@ -141,12 +147,16 @@ def spef():
         "gpio[11]": ["gpio[11]", p+"[11]:PAD"], "gpio[13]": [p+"[13]:PAD", "gpio[13]"],
         "tck": [p+"[9]:IN", u+"sift_jtag_tms:CLK", u+"sift_jtag_tdi:CLK", u+"sift_jtag_en:CLK", u+"sift_jtag_41:A"],
         "tdi": [p+"[11]:IN", u+"sift_jtag_tdi:D"], "tms": [p+"[10]:IN", u+"sift_jtag_tms:D"],
-        "oe": [u+"sift_jtag_tms:Q", p+"[13]:OE_N"], "tdo": [u+"s0:Q", p+"[13]:OUT"],
+        "oe": [u+"sift_jtag_tms:Q", p+"[13]:OE_N"], "tdo": [u+f"s{scans-1}:Q", p+"[13]:OUT"],
         u+"mode": [u+"sift_jtag_tdi:Q", u+"sift_jtag_en:D", u+"s0:D", u+"s0:SCD"],
         u+"enable": [u+"sift_jtag_en:Q", u+"sift_jtag_41:B", u+"sift_jtag_scan_clkmux_0:S", u+"s0:SCE"],
         u+"gated": [u+"sift_jtag_41:X", u+"sift_jtag_scan_clkmux_0:A1"],
         u+"clock": [u+"sift_jtag_scan_clkmux_0:X", u+"s0:CLK"],
     }
+    for i in range(1, scans):
+        for net, pin in (("mode", "D"), ("enable", "SCE"), ("clock", "CLK")):
+            connections[u+net].append(u+f"s{i}:{pin}")
+        connections[u+f"q{i-1}"] = [u+f"s{i-1}:Q", u+f"s{i}:SCD"]
     for net, pins in connections.items():
         text += f"*D_NET {net} {0.01*len(pins):g}\n*CONN\n"
         for i, pin in enumerate(pins):
