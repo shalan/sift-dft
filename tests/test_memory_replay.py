@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 
 from sipath.tools.openroad.session import NativeRunner
 from sipath_sift import memory_replay as memory, replay
-from test_mbist import EX, PINS, ROOT, SPEC, core, inserted, mbist
+from test_mbist import EX, PINS, ROOT, SPEC, core, inserted, mbist, run_tap
 
 
 class MemoryReplay(unittest.TestCase):
@@ -60,6 +61,49 @@ class MemoryReplay(unittest.TestCase):
                 self.assertFalse(ctx.metrics["sift_mbist_pass"])
                 self.assertIn("first fault", report["first_diagnostic"])
                 self.assertIn("first fault", memory.summary(result))
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_exported_svf_at_tap(self):
+        # Check the exported 16x8 example's SVF subset independently of the generated bench.
+        lines = [s for s in memory.svf(SPEC, 100).splitlines() if not s.startswith("!")]
+        self.assertEqual(lines[:5], ["FREQUENCY 10000000 HZ;", "STATE RESET IDLE;", "ENDIR IDLE;",
+                                    "ENDDR IDLE;", "SIR 4 TDI (6);"])
+        self.assertEqual(lines[-1], "SIR 4 TDI (F);")
+        commands, masks = ["ir(6);"], []
+        for line in lines[5:-1]:
+            if line == "RUNTEST 176 TCK;":
+                commands.append("repeat(176) tick(0,0);")
+                masks.append("wait")
+                continue
+            shift = re.fullmatch(r"SDR 56 TDI \(([0-9A-F]+)\)(?: TDO \(([0-9A-F]+)\) MASK \(([0-9A-F]+)\))?;", line)
+            self.assertIsNotNone(shift, line)
+            tdi, want, mask = shift.groups()
+            commands.append(f"transfer(56'h{tdi},56);")
+            masks.append(mask)
+            if want:
+                commands.append(f"if ((dr & 56'h{mask}) !== (56'h{want} & 56'h{mask})) "
+                                '$fatal(1,"SVF compare failed %h",dr);')
+        self.assertEqual(masks, [None, "1", "wait", "FFFFFFFFFFFFFF"])
+        commands.append("if (dr !== 56'hB0000002) $fatal(1,\"expected done after 176 cycles\"); ir(15);")
+        run_tap("\n".join(commands))
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_untested_inventory(self):
+        mod, _ = core()
+        tap = dict(ports=[vars(p) for p in mod.ports], pins=PINS, mbist=SPEC)
+        with tempfile.TemporaryDirectory() as d:
+            ctx = SimpleNamespace(dir=d, path=lambda name: str(Path(d) / name), design=SimpleNamespace(top="bank"),
+                                  runner=NativeRunner("openroad"), metrics={}, outputs={})
+            net = Path(d) / "net.v"
+            net.write_text(inserted())
+            models = [str(EX / "demo_ram.v"), *map(str, mbist.RTL.glob("*.v")), str(ROOT / "tests/rtl/mbist_tb.v")]
+            result = memory.replay(ctx, tap, str(net), models, 100, ["ram", "spare_ram"])
+            report = json.loads(Path(ctx.outputs["sift_mbist"]).read_text())
+            self.assertTrue(result["pass"], result)
+            self.assertEqual(report["instance"], "ram")
+            self.assertEqual(report["untested"], result["untested"])
+            self.assertEqual(set(report["untested"]), {"spare_ram"})
+            self.assertTrue(report["untested"]["spare_ram"].strip())
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_generated_vectors(self):
