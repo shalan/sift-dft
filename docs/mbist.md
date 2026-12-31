@@ -48,10 +48,23 @@ mask lane and auxiliary controls such as sleep. Each bit needs a driven
 functional binding or a known binary tie. For unconfigured inputs only
 ties are supported. Verify that these select normal operation with all
 write lanes enabled. Supply Liberty bus widths using a bus type or a
-complete list of indexed member pins. Missing or conflicting widths,
+complete list of member pins, by bit or as a range (`din0[31:0]`). Missing or conflicting widths,
 floating bits and bidirectional pins are rejected. Power and ground
 groups and internal nodes are outside the signal interface. The example
 uses a structural Liberty stub with directions and widths only.
+
+TCK clocks the SRAM during the test, through the mux in front of its clock
+pin. Declare it in the design's SDC and name it in `clock_nets`, so that the
+layout and signoff time the test paths:
+
+```tcl
+create_clock -name tck -period 100 [get_ports tck]
+set_clock_groups -asynchronous -group clk -group tck
+```
+
+`sift_prep` refuses `mbist` without a clock on TCK. The replay has no delays,
+so it cannot find a hold violation at the SRAM pins. When `sift_prep` adds the
+port, SiPath reports the line as unmatched at synthesis and applies it after.
 
 Use JTAG-only access without the on-chip clock controller. **Park the
 functional clock low** and quiesce other clients before selecting the private

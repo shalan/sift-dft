@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sipath.tools.openroad.session import NativeRunner
-from sipath_sift import memory_replay as memory, replay
+from sipath_sift import memory_replay as memory, replay, report
 from test_mbist import EX, PINS, ROOT, SPEC, core, inserted, mbist, run_tap
 
 
@@ -35,6 +35,28 @@ class MemoryReplay(unittest.TestCase):
             self.assertEqual(checks["sift_scan_replay"]["status"], "passed")
         with self.assertRaises(ValueError):
             memory.model(SimpleNamespace(rtl_data=[]), SPEC)
+        with tempfile.TemporaryDirectory() as d:  # two files of the model's name: neither is chosen
+            files = [Path(d) / k / "demo_ram.v" for k in "ab"]
+            for path in files:
+                path.parent.mkdir()
+                path.write_text("module demo_ram(); endmodule\n")
+            self.assertEqual(memory.model(SimpleNamespace(rtl_data=files[:1]), SPEC), str(files[0]))
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                memory.model(SimpleNamespace(rtl_data=files), SPEC)
+
+    def test_the_report_fails_with_the_memory_test(self):
+        db = {"ports": {}, "chains": [], "flops": {"flops": 0, "scannable": 0, "excluded": 0},
+              "jtag": {"mbist": SPEC, "cells": [], "pins": PINS}}
+        bits, _, value = memory.sequence(SPEC)
+        for log, status in ((f"SIFT_MBIST_BUSY 1\nSIFT_MBIST_RESULT {value:0{bits}b}\n", "passed"),
+                            (f"SIFT_MBIST_BUSY 1\nSIFT_MBIST_RESULT {value | 4:0{bits}b}\n", "failed"), (None, "failed")):
+            data = dict(memory.decode(SPEC, log), evidence=["x"], untested={"spare": "outside the selected binding"}) \
+                if log else None
+            with self.subTest(log=log):
+                replayed = {"replayed": 0, "of": 0, "failed": 0, "simulator": "icarus", "mbist": data}
+                verdict = report.verdict(db, None, replayed, None)
+                self.assertEqual({n: s for n, s, _ in verdict["items"]}["SRAM MBIST"], status)
+                self.assertEqual("Untested macro spare: outside the selected binding" in verdict["notes"], bool(log))
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_model_errors_override_success(self):

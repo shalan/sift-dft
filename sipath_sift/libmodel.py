@@ -85,6 +85,16 @@ def _skip_group(text: str, pos: int) -> int:
     raise ValueError("unbalanced braces in Liberty file")
 
 
+def _args(toks) -> list[str]:
+    """A group's names. An unquoted bus range (``pin(din0[31:0])``, as OpenRAM writes it) is one name, not two."""
+    out, joined = [], False
+    for kind, tok, _ in toks:
+        if kind != "punct":
+            out[-1:] = [f"{out[-1]}:{tok}"] if joined else [*out[-1:], _unquote(tok)]
+        joined = tok == ":" and bool(out) and "[" in out[-1] and "]" not in out[-1]
+    return out
+
+
 def parse(text: str) -> Group:
     """The file's top group (``library``), with the groups in ``_SKIP`` left out."""
     toks: list[tuple[str, str, int]] = []
@@ -111,7 +121,7 @@ def parse(text: str) -> Group:
             stmt, toks = toks, []
             name = stmt[0][1]
             if tok == "{":
-                args = [_unquote(t[1]) for t in stmt[1:-1] if t[0] != "punct"]
+                args = _args(stmt[1:-1])
                 if name in _SKIP:
                     pos = _skip_group(text, pos)
                     continue

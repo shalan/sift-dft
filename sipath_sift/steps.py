@@ -380,6 +380,8 @@ def boundary_scan(ctx, mod, s: dict, clocks: list[str], lib, occ_domains=()):
     core = f"{d.top}_sift_core"
     idcode = s["tap"]["idcode_int"]
     from . import mbist
+    if s.get("mbist"):
+        mbist.check_clock(d, pins["tck"])
     memory = mbist.bind(mod, lib, s["mbist"], clocks) if s.get("mbist") else None
     files = {k: ctx.path(f"sift_jtag_{k}.v") for k in ("stub", "wrapper", "rtl", "out")}
     with open(files["stub"], "w") as fh:

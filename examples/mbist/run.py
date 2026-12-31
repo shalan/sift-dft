@@ -25,7 +25,9 @@ def main():
     kit = pdk.load("sky130A", pdk_root=str(sky.parent), variant=sky.name)
     settings = yaml.safe_load((HERE / "mbist.yaml").read_text())
     sdc = out / "bank.sdc"
-    sdc.write_text("create_clock -period 20 [get_ports clk]\n")
+    sdc.write_text("create_clock -name clk -period 20 [get_ports clk]\n"
+                   "create_clock -name tck -period 100 [get_ports tck]\n"
+                   "set_clock_groups -asynchronous -group clk -group tck\n")
     design = Design("bank", "bank", str(HERE / "bank.v"), str(sdc), "macro", clock_nets=["sift_c_clk"],
                     extra_libs=[str(HERE / "demo_ram.lib")], extensions=settings["extensions"],
                     rtl_data=[str(HERE / name) for name in settings["rtl_data"]])

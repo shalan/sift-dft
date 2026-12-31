@@ -1,4 +1,5 @@
 """Single-port SRAM binding. Only the temporary synthesis stub has the extra pins."""
+import re
 from pathlib import Path
 
 from sipath.netlist import Port
@@ -33,6 +34,25 @@ def address_bits(spec):
     return max(1, (spec["depth"] - 1).bit_length())
 
 
+def check_clock(design, tck):
+    """TCK clocks the SRAM and the controller during the test. Without a clock on it in the SDC, neither the layout
+    nor signoff looks at those paths, and the zero-delay replay passes on a chip whose SRAM misses hold."""
+    from sipath.sdc import clock_ports
+    for sdc in dict.fromkeys([design.sdc, getattr(design, "signoff_sdc", None) or design.sdc]):
+        if not sdc or tck not in clock_ports(sdc):
+            raise ValueError(f"mbist runs the SRAM from {tck}: add create_clock on [get_ports {{{tck}}}] to "
+                             f"{sdc or 'the design SDC'}, else nothing times the test (docs/mbist.md)")
+
+
+def _member_bits(name):
+    """The bits of a Liberty bus member: ``D[3]``, or a range as OpenRAM writes it (``din0[31:0]``)."""
+    m = re.fullmatch(r"(.+)\[(\d+):(\d+)\]", name)
+    if not m:
+        return [name]
+    lo, hi = sorted((int(m[2]), int(m[3])))
+    return [f"{m[1]}[{i}]" for i in range(lo, hi + 1)]
+
+
 def _pin_bits(pin, desc, connected):
     """Derive the complete bit set from Liberty, independently of the netlist and MBIST settings."""
     if not desc.get("bus"):
@@ -40,7 +60,7 @@ def _pin_bits(pin, desc, connected):
     shape = desc.get("shape")
     if shape is None:
         raise ValueError(f"mbist unknown Liberty bus type on {pin}")
-    members = desc["members"]
+    members = [(bit, d) for name, d in desc["members"] for bit in _member_bits(name)]
     if any(d and d != desc["direction"] for _, d in members):
         raise ValueError(f"mbist inconsistent Liberty member directions on {pin}")
     width = int(shape.get("bit_width", len(members)))

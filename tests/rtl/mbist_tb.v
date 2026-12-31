@@ -81,10 +81,11 @@ module tb;
             3: if(dr[23:4]!==20'hff00f) $fatal(1,"alias %h",dr);
         endcase
         ir(15); functional;
-        ce_n=0; we_n=0; data=0; mask_n=0;
-        ir(4); transfer(0,56); ir(15);
+        // Under SCAN the boundary cells drive the core. All zeros ask for a write of 0 to word 0.
+        ce_n=0; we_n=0; addr=0; data=8'h77; mask_n=0; #100 clk=1; #100 clk=0;
+        ir(4); transfer(0,56); transfer(0,56); ir(15);
         we_n=1; #100 clk=1; #100 clk=0;
-        if (result!==8'hf5) $fatal(1,"scan wrote RAM");
+        if (result!==8'h77) $fatal(1,"scan wrote RAM");
         $display("MBIST_SUCCESS %d",fault);
         $finish;
     end

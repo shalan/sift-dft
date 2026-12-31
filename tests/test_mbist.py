@@ -127,6 +127,14 @@ class Binding(unittest.TestCase):
         self.assertIn("ram.A[3]", pins.mo)
         self.assertIn("ram.MASKN[1]", pins.mo)
 
+    def test_design_rules_see_every_bus_output_of_a_macro(self):
+        from sipath_sift import drc
+        from sipath_sift.netgraph import Graph
+        mod, lib = core()
+        findings = drc.check(Graph(mod, lib), ["clk"], [], "scan_en", "test_mode", {})[0]
+        self.assertEqual(sorted(f["what"] for f in findings if f["rule"] == "x_output"),
+                         [f"macro output ram.Q[{i}] drives output result[{i}]" for i in range(8)])
+
     def test_private_instruction(self):
         mod, _ = core()
         cells = jtag.plan(mod.ports, {"clk"})
@@ -134,6 +142,71 @@ class Binding(unittest.TestCase):
             doc = jtag.bsdl("bank", mod.ports, cells, PINS, 1, scan=True, mbist=enabled)
             self.assertEqual("MBIST (0110)" in doc, enabled)
             self.assertIn("SCAN (0100)", doc)
+
+    def test_openram_bus_ranges(self):
+        # OpenRAM (the SRAMs of sky130) lists a bus's members as an unquoted range.
+        text = (EX / "demo_ram.lib").read_text()
+        for name, msb in (("A", 3), ("D", 7), ("MASKN", 1), ("Q", 7)):
+            text = text.replace(f"bus({name}) {{", f"bus({name}) {{ pin({name}[{msb}:0]) {{ capacitance : 0.01; }}")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ram.lib"
+            path.write_text(text)
+            mod, _ = core()
+            mbist.bind(mod, libmodel.load(str(path)), SPEC, ["clk"])
+            path = Path(tmp) / "short.lib"
+            path.write_text(text.replace("D[7:0]", "D[6:0]"))
+            mod, _ = core()
+            self.reject(mod, libmodel.load(str(path)), SPEC, "incomplete Liberty members on D")
+
+    def test_tck_needs_a_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            timed, plain = Path(tmp) / "timed.sdc", Path(tmp) / "plain.sdc"
+            plain.write_text("create_clock -name clk -period 20 [get_ports clk]\n# create_clock [get_ports tck]\n")
+            timed.write_text(plain.read_text() + "create_clock -name tck -period 100 [get_ports {tck}]\n")
+            mbist.check_clock(SimpleNamespace(sdc=str(timed), signoff_sdc=None), "tck")
+            for sdc, signoff in ((plain, None), (timed, plain), (plain, timed)):
+                with self.subTest(sdc=sdc.name, signoff=signoff), self.assertRaisesRegex(ValueError, "create_clock"):
+                    mbist.check_clock(SimpleNamespace(sdc=str(sdc), signoff_sdc=signoff and str(signoff)), "tck")
+
+    def test_bad_roles_and_settings(self):
+        for change, reason in ((dict(write_pin="CEN"), "distinct"), (dict(enable_low=1), "boolean"),
+                               (dict(depth=2**31), "overflow"), (dict(mask_bits=3), "lanes"),
+                               (dict(mask_bits=0), "lanes"), (dict(clock="WEN", write_pin="CLK"), "design clock")):
+            mod, lib = core()
+            with self.subTest(change=change):
+                self.reject(mod, lib, SPEC | change, reason)
+        mod, lib = core()
+        mod.wires.append("sift_mb_tck")
+        self.reject(mod, lib, SPEC, "reserved prefix")
+        with self.assertRaisesRegex(ValueError, "on-chip clock"):
+            config.settings(SimpleNamespace(extensions={"sift": {
+                "access": "jtag", "boundary_scan": {"enable": True}, "at_speed": {"mode": "occ"}, "mbist": SPEC}}))
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_active_high_enable_and_mask(self):
+        model = (EX / "demo_ram.v").read_text().replace("if (!CEN)", "if (CEN)").replace("!MASKN", "MASKN")
+        run_tap("""
+            ir(6); transfer(8'ha5,56); repeat(176) tick(0,0); transfer(0,56);
+            if (dr !== 56'hb0000002) $fatal(1,"active-high enable or mask, status %h",dr);
+        """, spec=SPEC | {"enable_low": False, "mask_low": False}, model=model)
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_only_the_exact_command_starts(self):
+        run_tap("""
+            ir(6); transfer(56'h1a5,56); transfer(0,56);
+            if (dr[3:0] !== 0) $fatal(1,"started on 0x1a5, status %h",dr);
+            // one bit too many: the register then holds 0xa5
+            tick(1,0); tick(0,0); tick(0,0);
+            for (int k=0; k<57; k=k+1) tick(k==56, k>0 && k<9 && ((8'ha5 >> (k-1)) & 1));
+            tick(1,0); tick(0,0); transfer(0,56);
+            if (dr[3:0] !== 0) $fatal(1,"started on 57 bits, status %h",dr);
+        """)
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_each_reset_alone_returns_the_sram(self):
+        for name, release in (("TRST_N", "#20 trst_n=0; #100 trst_n=1; #100;"), ("Test-Logic-Reset", "repeat(5) tick(1,0);")):
+            with self.subTest(reset=name):
+                run_tap("ir(6); transfer(0,56); " + release + " functional;")
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_active_high_write(self):
