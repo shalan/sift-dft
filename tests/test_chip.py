@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import yaml
 from sipath import templates
@@ -11,6 +12,17 @@ from sipath.tools.openroad.session import NativeRunner
 from sipath_sift import chip, jtag
 
 SHIFTS = [(0x803c, 0, 0), (0x4066, 0xc8d, 0xfff), (0, 0x644, 0xfff)]
+
+
+def starter():
+    """Expected OpenFrame handoff and SiFT database for the uncompressed 4x4 example."""
+    pads = {f"gpio[{i}]": dict(input=f"gpio_in[{i}]", output=f"gpio_out[{i}]", enable_low=f"gpio_oeb[{i}]")
+            for i in range(14)}
+    data = dict(identity="test", top="caravel_openframe", wrapper="openframe_project_wrapper",
+                pads=pads, assumptions=[], wrapper_qualification={"status": "qualified"})
+    tap = dict(pins=dict(chip.PINS), idcode=1, cells=[dict(bit=bit) for bit in chip.CELLS])
+    db = dict(jtag=tap, chains=[dict(length=8, cells=[f"s{i}" for i in range(8)])], ports=dict(virtual=True))
+    return data, db
 
 
 class Chip(unittest.TestCase):
@@ -45,6 +57,26 @@ class Chip(unittest.TestCase):
             self.assertEqual(result["status"], "failed")
             self.assertEqual(result["first_diagnostic"], line)
 
+    def test_bad_pad_map_blocks_step(self):
+        data, db = starter()
+        chip.validate(data, db)
+        data["pads"]["gpio[10]"]["input"] = "gpio_in[11]"
+        assembly = SimpleNamespace(current=lambda ctx: data)
+        with mock.patch.dict("sys.modules", {"sipath.assembly": assembly}), \
+                mock.patch.object(chip, "producer", return_value=(None, db)) as producer, \
+                mock.patch.object(chip, "simulate") as simulate:
+            chip.sift_chip_replay(self.ctx)
+            check = self.ctx.outputs["checks"]["sift_chip_replay"]
+            self.assertEqual(check["status"], "inconclusive")
+            self.assertIn("incorrect assembly map at gpio[10]", check["detail"])
+            producer.assert_called_once_with(self.ctx, "sift_db")
+            simulate.assert_not_called()
+
+    def test_nonzero_wrong_bit_counts(self):
+        for bits in (1, 23, 25):
+            with self.subTest(bits=bits), self.assertRaisesRegex(ValueError, "incomplete chip replay"):
+                chip.grade(f"CHIP_RESULT patterns=2 bits={bits} clocks=244", SHIFTS)
+
     def test_svf(self):
         streams = dict(length=16, tdi=["1" + "0"*15, "0"*16], tdo=["X"*16, "X1" + "0"*14])
         svf = jtag.svf("starter", streams)
@@ -58,8 +90,7 @@ class Chip(unittest.TestCase):
         with self.assertRaises(ValueError):
             chip.grade("CHIP_RESULT patterns=2 bits=0 clocks=244", SHIFTS)
 
-    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
-    def test_pads(self):
+    def pad_fixture(self):
         fixture = Path(__file__).with_name("rtl").joinpath("chip_fixture.v").read_text()
         frame, wrapper = fixture.split("module core_wrapper")
         top, core = self.root / "frame.v", self.root / "core.v"
@@ -71,6 +102,19 @@ class Chip(unittest.TestCase):
             top.write_text(source)
             return chip.simulate(self.ctx, data, shifts, 100, [])
 
+        return frame, simulate
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_transient_release_fault(self):
+        # Keep shift data and final idle correct but drive TDO between shifts while TMS is high.
+        frame, simulate = self.pad_fixture()
+        fault = simulate(frame.replace("en ? tdo : 1'bz", "en ? tdo : (tms ? 1'b0 : 1'bz)"))
+        self.assertEqual(fault["status"], "failed", fault)
+        self.assertEqual(fault["first_failure"]["check"], "gpio[13]-release")
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_pads(self):
+        frame, simulate = self.pad_fixture()
         baseline = simulate(frame)
         self.assertEqual(baseline["status"], "passed", baseline)
         self.assertEqual(baseline["compared_bits"], 24)
