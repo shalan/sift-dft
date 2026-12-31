@@ -1,4 +1,5 @@
 """Exercise a real TAP through external pads, with and without frame faults."""
+import json
 import shutil
 import tempfile
 import unittest
@@ -8,6 +9,7 @@ from unittest import mock
 
 import yaml
 from sipath import templates
+from sipath.fingerprint import file_hash
 from sipath.tools.openroad.session import NativeRunner
 from sipath_sift import chip, jtag
 
@@ -135,3 +137,84 @@ class Chip(unittest.TestCase):
         bad = simulate(frame, [*SHIFTS[:-1], (0, 0x645, 0xfff)])
         self.assertEqual((bad["first_failure"]["vector"], bad["first_failure"]["bit"]), (1, 0))
         self.assertEqual(simulate(frame), baseline)
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_each_pad_function(self):
+        # One dead connection per check of the bench. The functional pads matter as much as the TAP's.
+        frame, simulate = self.pad_fixture()
+        for old, new, check in [("gpio[8:5], tck", "{open, gpio[7:5]}, tck", "gpio[8:5]-extest"),
+                                ("gpio[8:5], tck", "{gpio[8:6], open}, tck", "gpio[8:5]-update"),
+                                ("wrapper(gpio[0],", "wrapper(1'b0,", "gpio[8:5]-functional"),
+                                ("gpio[0], resetb,", "gpio[0], 1'b1,", "gpio[13]-data"),
+                                ("gpio[12], tdo", "1'b1, tdo", "gpio[13]-release"),
+                                ("en ? tdo", "1'b0 ? tdo", "gpio[13]-drive")]:
+            broken = frame.replace(old, new)
+            self.assertNotEqual(broken, frame)
+            if "open" in new:  # the pad of the last case is stuck at 1, the level EXTEST asks of it first
+                broken = broken.replace("wire tdo, en;", "wire tdo, en, open;" + (
+                    " assign gpio[5] = 1'b1;" if new.startswith("{gpio") else ""))
+            with self.subTest(fault=new):
+                fault = simulate(broken)
+                self.assertEqual(fault["status"], "failed", fault)
+                self.assertEqual(fault["first_failure"]["check"], check)
+
+    def test_starter_contract(self):
+        for change in (dict(jtag=dict(idcode=2)), dict(jtag=dict(pins=dict(chip.PINS, tdo="gpio_out[12]"))),
+                       dict(jtag=dict(cells=[])), dict(occ={"cells": ["x"]}), dict(compress={"added": []}, occ={}),
+                       dict(chains=[dict(length=4), dict(length=4)]), dict(ports={})):
+            data, db = starter()
+            db.update({k: {**db[k], **v} if k == "jtag" else v for k, v in change.items()})
+            if "compress" in change:
+                db["compress"] = {"mask": "m"}
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "uncompressed 4x4"):
+                chip.validate(data, db)
+
+    def test_result_count_and_garbled_failure(self):
+        good = "CHIP_RESULT patterns=2 bits=24 clocks=244\n"
+        self.assertEqual(chip.grade(good, SHIFTS)["status"], "passed")
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            chip.grade(good.replace("244", "223"), SHIFTS)
+        for log in (good + good, "CHIP_FAIL check=\n" + good):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                chip.grade(log, SHIFTS)
+
+    def test_only_recorded_passing_evidence_is_replayed(self):
+        data, db = starter()
+        paths = {k: self.root / f"{k}.json" for k in ("sift_db", "patterns", "sift_replay", "other")}
+        svf = self.root / "scan.svf"
+        svf.write_text("svf")
+        scan = dict(svf=str(svf), of=2, replayed=2, failed=0, length=16)
+
+        def step(scan=scan, spoil=None):
+            for key, content in (("sift_db", db), ("patterns", {"patterns": [0, 1]}),
+                                 ("sift_replay", {"jtag_scan": scan}), ("other", {})):
+                paths[key].write_text(json.dumps(content))
+            files = [*paths.values(), svf]
+            self.ctx.parent = SimpleNamespace(
+                id="upstream.0", dir=str(self.root), parent=None, outputs={k: str(p) for k, p in paths.items()},
+                artifacts={str(p): file_hash(str(p)) for p in files})
+            if spoil:
+                spoil(self.ctx.parent.artifacts)
+            self.ctx.design = SimpleNamespace(extensions={})
+            assembly = SimpleNamespace(current=lambda ctx: data)
+            passed = dict(status="passed", detail="", replayed=2)
+            with mock.patch.dict("sys.modules", {"sipath.assembly": assembly}), \
+                    mock.patch.object(chip, "vectors", return_value=SHIFTS), \
+                    mock.patch.object(chip, "simulate", return_value=passed) as simulate:
+                chip.sift_chip_replay(self.ctx)
+            return self.ctx.outputs["checks"]["sift_chip_replay"], simulate.called
+
+        check, ran = step()
+        self.assertEqual((check["status"], check["required"], ran), ("passed", True, True), check)
+        for bad in (dict(replayed=0), dict(failed=1), dict(of=3), dict(length=15)):
+            with self.subTest(scan=bad):
+                check, ran = step({**scan, **bad})
+                self.assertEqual((check["status"], ran), ("inconclusive", False), check)
+        for name, spoil in (("svf changed", lambda a: svf.write_text("other")),
+                            ("svf unrecorded", lambda a: a.pop(str(svf))),
+                            ("database unrecorded", lambda a: a.pop(str(paths["sift_db"]))),
+                            ("other output changed", lambda a: paths["other"].write_text("[]"))):
+            with self.subTest(evidence=name):
+                svf.write_text("svf")
+                check, ran = step(spoil=spoil)
+                self.assertEqual((check["status"], ran), ("inconclusive", False), check)
