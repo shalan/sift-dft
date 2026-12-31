@@ -574,6 +574,89 @@ wrapper and its vectors unchanged.
 SIFT_CHIP_RUN=runs/pads python3 -m unittest discover -s tests -p test_openframe_pads.py
 ```
 
+### Qualify external JTAG timing
+
+The optional `sift_chip_timing` step requires a qualified wrapper and a
+passing `sift_chip_replay` for the same assembly. It rechecks both logs
+for simulator diagnostics before starting timing analysis.
+It uses standalone OpenSTA (tested with 3.1.0). For a SiPath Docker run
+with a host `sta` on PATH, set `SIPATH_NATIVE_TOOLS=sta` before starting
+the original run and keep it set for resume.
+
+The stock wrapper flow supplies **wrapper** SPEFs and standard-cell
+Liberty. Qualification also needs a full-chip extraction and compatible
+frame libraries from the layout provider. The provider must identify the
+actual `assembly` and `chip_gds` digests at extraction, from
+`identity` and `files.chip_gds.digest` in the selected `chip_assembly.json`.
+The indexer verifies this declaration and pins the files. It cannot prove
+the provenance of mislabeled extraction data.
+
+Provide a directory with `tester.json` and one subdirectory per
+`wrapper_corners` key (including all PVT and RC combinations).
+Each subdirectory must contain `chip.spef` for `caravel_openframe` and
+the additional `*.lib` files that link the powered assembly at that
+corner. Include IO, reset, level shifter and physical masters. Match the
+actual cell names, pins and timing arcs. In particular, a file named for
+`gpiov2_pad` may define only `gpiov2_pad_wrapped`. A missing cell, a
+wrapper-only SPEF or unreviewed OpenSTA diagnostics blocks qualification.
+
+Example `tester.json` values below are illustrative. Supply the actual
+pin driving the scan clock gate enable, tester timing in ns, capacitive
+load in pF and the extraction identities. The tester uses rising TCK as
+the reference. Output minimum delay follows SDC's signed convention.
+
+```json
+{
+  "assembly": "<assembly identity>",
+  "chip_gds": "<integrated GDS digest>",
+  "gate_enable": "user_project/sift_jtag_41/B",
+  "io": {
+    "input_min_ns": 5, "input_max_ns": 20,
+    "output_min_ns": -0.15, "output_max_ns": 20,
+    "input_transition_ns": 0.1, "load_pf": 0.05, "uncertainty_ns": 0.2
+  }
+}
+```
+
+Run the indexer, append the printed step and variant to the end of the
+design's `flow`, then resume the same assembly. Keep the timing directory
+outside the run. A changed assembly needs a matching new extraction.
+
+```bash
+python3 -m sipath_sift.chip_views runs/pads/integrate/0/chip_assembly.json timing-release
+python3 -m sipath run pads/design.yaml runs/pads --resume
+```
+
+The analysis propagates external TCK from GPIO 9 through the frame.
+TAP mode keeps scan controls dynamic. Shift and capture modes enable the
+actual clock gate and mux, with SCE set for each mode. Checks cover
+setup and hold for TMS and TDI, TDO data, enable and release, each
+stitched register's selected input and the worst path in each mode. The generated
+SDCs hold resets inactive and the functional clock low. They use no
+false paths or multicycle paths.
+
+For TDO on GPIO 13, SiFT checks the linked pad's three-state arcs from
+`OE_N` to `PAD`. Falling `OE_N` enables the driver (Z1 and Z0). Rising
+`OE_N` releases it (0Z and 1Z). Each transition must have a constrained
+maximum (setup) and minimum (hold) path to the external pad. The TAP
+results include per-transition slacks in ns and separate worst values
+for `tdo`, `enable` and `release`. Missing or ambiguous arcs and wrong
+control polarity are inconclusive. Negative slack fails the check.
+
+Inspect `sift_chip_timing/0/sift_chip_timing.json` and the per-corner
+SDCs, Tcl scripts and OpenSTA logs. Results list clock pins, exceptions,
+slacks and out-of-scope ports. Unconstrained internal endpoints or TDO,
+missing test-path or internal parasitics, partial annotation, missing
+paths or failed checks prevent a timing pass. Unused external directions
+and unrelated supply ports are listed separately. A functional pass
+remains visible when timing is inconclusive.
+
+Run `python3 -m unittest discover -s tests -p test_chip_timing.py`
+with standalone OpenSTA for the synthetic two-corner regression. It
+includes missing three-state arcs, independent enable and release
+violations, late data, hold failure and an incorrect pad library. The
+fixture uses synthetic delays and RC values and cannot qualify a design.
+
 ## Signoff checks
 
 All three checks are required when the selected flow uses SiFT. If no

@@ -1,0 +1,67 @@
+name: External TCK
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/chip-timing.yml'
+      - 'sipath_sift/chip*.py'
+      - 'tests/test_chip_timing.py'
+      - 'tests/timing_fixture.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  opensta:
+    runs-on: ubuntu-24.04
+    env:
+      STA_COMMIT: 19b66bf081bde062c3e88e7a2fa686cf2d7d0787
+      CUDD_COMMIT: f54f533303640afd5dbe47a05ebeabb3066f2a25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install SiFT and build dependencies
+        run: |
+          python -m pip install "sipath @ git+https://github.com/shalan/sipath@main"
+          python -m pip install -e .
+          sudo apt-get update -qq
+          sudo apt-get install -y flex libfl-dev bison tcl-dev swig libeigen3-dev libfmt-dev ninja-build
+      - uses: actions/cache@v4
+        id: tools
+        with:
+          path: ${{ runner.temp }}/sta-install
+          key: opensta-ubuntu24-${{ env.STA_COMMIT }}-${{ env.CUDD_COMMIT }}
+      - uses: actions/checkout@v7
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          repository: ivmai/cudd
+          ref: ${{ env.CUDD_COMMIT }}
+          path: build-cudd
+      - uses: actions/checkout@v7
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          repository: The-OpenROAD-Project/OpenSTA
+          ref: ${{ env.STA_COMMIT }}
+          path: build-sta
+          submodules: true
+      - name: Build standalone OpenSTA
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          cd build-cudd
+          autoreconf -fi
+          ./configure --prefix="$RUNNER_TEMP/cudd" CFLAGS="-O1 -fPIC"
+          make -j 3
+          make install
+          cd ../build-sta
+          cmake -S . -B build -G Ninja -DCUDD_DIR="$RUNNER_TEMP/cudd" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sta-install" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"
+          cmake --build build -j 3
+          cmake --install build
+      - name: Exercise external timing, violations and missing evidence
+        run: |
+          export PATH="$RUNNER_TEMP/sta-install/bin:$PATH"
+          sta -version
+          python -m unittest discover -v -s tests -p test_chip_timing.py

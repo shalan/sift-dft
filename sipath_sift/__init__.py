@@ -17,6 +17,6 @@ package (``sipath.plugins`` entry point). It registers:
 # Registration. sipath fingerprints a step by its module and what that module imports; this file is on the way to
 # every module, so it counts, but its own imports are not followed (sipath #221): a change to the report does not
 # run layout again.
-from . import atpg, checks, chip, config, openframe, replay, runreport, steps  # noqa: F401
+from . import atpg, checks, chip, chip_timing, config, openframe, replay, runreport, steps  # noqa: F401
 
 __version__ = "0.1.0"
