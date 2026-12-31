@@ -50,6 +50,14 @@ module tb;
             ce_n=1;
         end
     endtask
+`ifdef MBIST_STIMULUS
+    initial begin
+        reset;
+        `include "stimulus.vh"
+        $display("MBIST_SUCCESS");
+        $finish;
+    end
+`else
     integer fault;
     initial begin
         if (!$value$plusargs("fault=%d",fault)) fault=0;
@@ -80,4 +88,5 @@ module tb;
         $display("MBIST_SUCCESS %d",fault);
         $finish;
     end
+`endif
 endmodule
