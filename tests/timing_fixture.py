@@ -2,9 +2,10 @@
 from pathlib import Path
 
 
-def arc(pin, kind="combinational", delay=0.25, sense="positive_unate"):
+def arc(pin, kind="combinational", delay=0.25, sense="positive_unate", when=None):
     rise, fall = delay if isinstance(delay, tuple) else (delay, delay)
-    return f"""timing () {{
+    condition = f'when : "{when}"; sdf_cond : "{when}";' if when else ""
+    return f"""timing () {{ {condition}
     related_pin : "{pin}";
     timing_type : {kind};
     timing_sense : {sense};
@@ -48,23 +49,26 @@ def flop(name, scan):
 """
 
 
-def library(enable=0.25, release=0.25):
+def library(enable=0.25, release=0.25, bidirectional=False, when_arcs=("SLOW", "!SLOW")):
+    """``bidirectional``: an inout pad with an arc per slew mode, as the sky130 GPIO pad has."""
     edges = ""
-    if enable is not None:
-        edges += arc("OE_N", "three_state_enable", enable, "negative_unate")
-    if release is not None:
-        edges += arc("OE_N", "three_state_disable", release)
+    for when in when_arcs if bidirectional else (None,):
+        if enable is not None:
+            edges += arc("OE_N", "three_state_enable", enable, "negative_unate", when)
+        if release is not None:
+            edges += arc("OE_N", "three_state_disable", release, when=when)
     tx = f"""cell(TX) {{
     pin(OUT) {{ direction : input; capacitance : 0.003; }}
     pin(OE_N) {{ direction : input; capacitance : 0.003; }}
-    pin(PAD) {{ direction : output; function : "OUT"; three_state : "OE_N";
+    pin(SLOW) {{ direction : input; capacitance : 0.003; }}
+    pin(PAD) {{ direction : {"inout" if bidirectional else "output"}; function : "OUT"; three_state : "OE_N";
       {arc("OUT")}
       {edges}
     }}
   }}
 """
-    return """library (demo) {
-  time_unit : "1ns";
+    fanout = "  default_fanout_load : 0.0;\n" if bidirectional else ""
+    return "library (demo) {\n" + fanout + """  time_unit : "1ns";
   delay_model : table_lookup;
   voltage_unit : "1V";
   current_unit : "1mA";
@@ -102,7 +106,7 @@ def netlist(scans=1):
   RX \area1_gpio_pad[9]  (.PAD(gpio[9]),.IN(tck));
   RX \area1_gpio_pad[10]  (.PAD(gpio[10]),.IN(tms));
   RX \area1_gpio_pad[11]  (.PAD(gpio[11]),.IN(tdi));
-  TX \area1_gpio_pad[13]  (.OUT(tdo),.OE_N(oe),.PAD(gpio[13]));
+  TX \area1_gpio_pad[13]  (.OUT(tdo),.OE_N(oe),.SLOW(1'b0),.PAD(gpio[13]));
 endmodule
 module wrapper(tck,tms,tdi,tdo,oe);
   input tck,tms,tdi;
