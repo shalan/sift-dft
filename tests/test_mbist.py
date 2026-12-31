@@ -22,15 +22,31 @@ def core():
     return parse_verilog((EX / "bank.v").read_text(), "bank"), libmodel.load(str(EX / "demo_ram.lib"))
 
 
-def inserted():
+def inserted(spec=SPEC):
     mod, lib = core()
     ports = list(mod.ports)
-    mem = mbist.bind(mod, lib, SPEC, ["clk"])
+    mem = mbist.bind(mod, lib, spec, ["clk"]) if spec is not None else None
     mod.name = "bank_core"
     cells = jtag.plan(ports, {"clk"})
     scan = dict(clocks=["clk"], buffer=("BUF", "A", "X"), mux=("MUX", "A", "B", "S", "X"))
     text = jtag.wrapper("bank", mod.name, ports, cells, PINS, 1, scan, mem)
     return edit.write(mod) + text
+
+
+def run_tap(stimulus, spec=SPEC, model=None):
+    """Run additional pin-level scenarios on the same bank and TAP tasks as the fault tests."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        net, ram, sim = root / "net.v", root / "ram.v", root / "sim"
+        net.write_text(inserted(spec))
+        ram.write_text(model if model is not None else (EX / "demo_ram.v").read_text())
+        (root / "stimulus.vh").write_text(stimulus)
+        subprocess.run(["iverilog", "-g2012", "-s", "tb", "-DMBIST_STIMULUS", "-I", d,
+                        "-o", sim, net, ram, *mbist.RTL.glob("*.v"), ROOT / "tests/rtl/mbist_tb.v"], check=True)
+        result = subprocess.run(["vvp", "-n", sim], text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=10)
+        if result.returncode or "ERROR:" in result.stdout or "MBIST_SUCCESS" not in result.stdout:
+            raise AssertionError(result.stdout)
 
 
 class Binding(unittest.TestCase):
@@ -118,6 +134,32 @@ class Binding(unittest.TestCase):
             doc = jtag.bsdl("bank", mod.ports, cells, PINS, 1, scan=True, mbist=enabled)
             self.assertEqual("MBIST (0110)" in doc, enabled)
             self.assertIn("SCAN (0100)", doc)
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_active_high_write(self):
+        model = (EX / "demo_ram.v").read_text()
+        self.assertIn("if (!WEN)", model)
+        run_tap("""
+            ir(6); transfer(8'ha5,56); repeat(176) tick(0,0); transfer(0,56);
+            if (dr !== 56'hb0000002) $fatal(1,"active-high write status %h",dr);
+        """, spec=SPEC | {"write_low": False}, model=model.replace("if (!WEN)", "if (WEN)"))
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_deselect_while_busy(self):
+        run_tap("""
+            ir(6); transfer(8'ha5,56); repeat(10) tick(0,0);
+            ir(15); repeat(200) tick(0,0); ir(6); transfer(0,56);
+            if (dr[3:0] !== 4'b1000) $fatal(1,"deselection did not abort, status %h",dr);
+            ir(15); functional;
+        """)
+
+    @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
+    def test_disabled_instruction_bypasses(self):
+        # With no MBIST port, opcode 0110 must shift through the one-bit BYPASS register.
+        run_tap("""
+            ir(6); transfer(16'h9683,17);
+            if (dr[16:0] !== {16'h9683,1'b0}) $fatal(1,"expected BYPASS, got %h",dr);
+        """, spec=None)
 
     @unittest.skipUnless(shutil.which("iverilog") and shutil.which("vvp"), "needs Icarus")
     def test_tap(self):
