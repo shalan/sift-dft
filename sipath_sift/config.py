@@ -121,6 +121,7 @@ TAP = {
 MBIST = {
     "instance": F("str", "exact synthesized single-port SRAM instance; destructive test"),
     "master": F("str", "SRAM cell name in the netlist and Liberty"),
+    "model": F("str", "simulation model basename from rtl_data, default <master>.v"),
     "depth": F("int", "number of addressable words"),
     "width": F("int", "data bits per word"),
     "read_latency": F("int", "positive number of rising edges from read to comparison"),

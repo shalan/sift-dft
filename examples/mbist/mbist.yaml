@@ -1,3 +1,4 @@
+rtl_data: [demo_ram.v]
 extensions:
   sift:
     access: jtag

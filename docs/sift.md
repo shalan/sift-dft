@@ -613,6 +613,7 @@ they set the exit status:
 |---|---|---|
 | `sift_test_coverage` | `sift_atpg` | when `atpg.min_coverage` is set (otherwise reported as skipped) |
 | `sift_tdf_coverage` | `sift_atpg`, with `atpg.transition` | when `atpg.transition_min_coverage` is set |
+| `sift_mbist` | `sift_replay` with [MBIST](mbist.md) | yes, including completion and cycle count |
 | `sift_scan_replay` | `sift_replay` | yes: the patterns on the routed netlist (Verilator, and Icarus's sample) |
 | `sift_tdf_replay` | `sift_replay`, with transition patterns | yes |
 | `sift_jtag_selftest` | `sift_replay`, with a TAP | yes |
@@ -900,8 +901,10 @@ nets cut into ports), so the TAP's side is checked by that replay.
 
 - **Full scan only.** A flop outside the chains must be held in clear or preset
   during test, as the TAP's flops are.
-- **Macros:** their outputs are blocked in test mode, and a macro's own logic is
-  not tested.
+- **Macros** have their outputs blocked during logic scan. Logic ATPG
+  excludes the internals of hard macros. The optional
+  [JTAG-controlled SRAM self-test](mbist.md) runs destructive March C−
+  on one bound single-port SRAM and reports its result separately.
 - **At speed:** launch-on-capture transition faults only, one clock domain,
   and not with flops on both clock edges. On-chip clock control works with
   `access: direct` or `jtag`, not `both`; clocks made

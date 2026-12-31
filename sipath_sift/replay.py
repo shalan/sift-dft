@@ -24,7 +24,7 @@ from sipath.tools.run import run_tool
 
 from sipath.report import to_html
 
-from . import access, config, db as sdb, patterns, report, simmodels
+from . import access, config, drc, memory_replay, db as sdb, patterns, report, simmodels
 from .atpg import final_netlist
 from .netgraph import Graph
 from .steps import library, liberty_files, trace_all
@@ -44,6 +44,9 @@ def cell_models(ctx) -> list[str]:
         raise RuntimeError(f"no cell models found in {vdir}")
     from sipath.tools.run import mount
     mount(ctx, vdir, error=RuntimeError)  # the PDK's models are not among the files sipath mounts itself
+    spec = config.settings(ctx.design).get("mbist")
+    if spec:
+        rest.append(memory_replay.model(ctx.design, spec))
     return prim + rest
 
 
@@ -213,6 +216,10 @@ def checks(res: dict, rpath: str, test_time: tuple[str, str] | None = None) -> d
         return not bad and r["replayed"] > 0, d
 
     out = {"sift_scan_replay": chk(*scan(res))}
+    if "mbist" in res:
+        memory = res.get("mbist") or {}
+        out["sift_mbist"] = chk(memory.get("pass") is True and bool(memory.get("evidence")),
+                                memory_replay.summary(memory), *memory.get("evidence", ()))
     if res.get("jtag"):
         j = res["jtag"]
         out["sift_jtag_selftest"] = chk(j["checks"] > 0 and not j["failed"],
@@ -372,10 +379,14 @@ def sift_replay(ctx):
     step, so its report and patterns are still written."""
     s = config.settings(ctx.design)
     pats_path = ctx.ancestor_output("patterns") if s["enable"] else None
+    if not pats_path and s["enable"] and s.get("mbist"):
+        raise RuntimeError("sift_replay: missing patterns for the required MBIST replay")
     if not pats_path:
         ctx.outputs["checkpoint"] = final_netlist(ctx)
         return
     db_ = sdb.from_ctx(ctx)
+    if s.get("mbist") != (db_.get("jtag") or {}).get("mbist"):
+        raise RuntimeError("sift_replay: MBIST configuration differs from insertion")
     with open(pats_path) as fh:
         pat = json.load(fh)
     top = ctx.design.top
@@ -393,6 +404,8 @@ def sift_replay(ctx):
     total = len(pat["patterns"])
     jobs = int(p.get("jobs") or r["jobs"] or 8)
     sim = p.get("simulator") or r["simulator"]
+    if s.get("mbist"):
+        sim = "icarus"  # use the actual synchronous RAM model in every replay
     isample = r["icarus_sample"] if p.get("icarus_sample") is None else p["icarus_sample"]
     # scan compression: the patterns are the scan pins' streams, replayed on the netlist itself (codec included)
     # (with access: jtag the TAP's test nets still cut to ports: the codec view without the codec cut)
@@ -478,6 +491,16 @@ def sift_replay(ctx):
         if bad:
             failed += bad
             fails.insert(0, f"transition patterns: {bad} failed: {(tr['first_failures'] + (tr.get('icarus_sample') or {}).get('first_failures', []))[:3]}")
+    if s.get("mbist"):
+        spec = s["mbist"]
+        inventory = [name for name in g.insts if drc.is_macro(g.cell(name))]
+        if spec["instance"] not in inventory or g.insts[spec["instance"]].cell != spec["master"]:
+            raise RuntimeError("sift_replay: required SRAM missing from final netlist")
+        res["mbist"] = memory_replay.replay(ctx, db_["jtag"], real, cell_models(ctx),
+                                            float(s["tap"]["tck_period"]), inventory)
+        if not res["mbist"]["pass"]:
+            failed += 1
+            fails.append(memory_replay.summary(res["mbist"]))
     rpath = ctx.path("sift_replay.json")
     with open(rpath, "w") as fh:
         json.dump(res, fh, indent=1)
